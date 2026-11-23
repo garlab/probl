@@ -133,6 +133,12 @@ fn estimates_put_their_ends_at_the_level() {
     }
     // A level from a distribution makes a mixture of estimates.
     close(chance("report estimate(5, 10, one_of([80%, 90%])) > 10"), 0.075);
+    // A tiny level is a wide spread, not a lost one: sd = (hi − lo) / 2z,
+    // with z ≈ level × √(π/2).
+    close(
+        value("report sd(normal_estimate(-1e-20, 1e-20, 1e-20))"),
+        (2.0 / std::f64::consts::PI).sqrt(),
+    );
 }
 
 #[test]
@@ -191,6 +197,28 @@ fn date_estimates_take_a_level() {
     assert!(early(&format!("estimate({start}, {end}, 50%)")) > 0.2);
     let t = "let t ~ estimate('2027-01-01T09:00:00', '2027-01-01T10:00:00', 80%)\nreport t < '2027-01-01T09:00:00'";
     close(chance(t), 0.1);
+}
+
+/// A random level gives one distribution of datetimes, a mixture of the
+/// estimates at each level, whose queries work as for one level.
+#[test]
+fn datetime_estimates_at_a_random_level_are_one_distribution() {
+    let model = "let start = '2027-01-01T09:00:00'
+let d = estimate(start, '2027-01-01T10:00:00', one_of([50%, 90%]))
+";
+    let report = |query: &str| distribution(&format!("{model}report {query}"));
+    assert_eq!(report("typeof d")[0].0.to_string(), "dist[datetime]");
+    // Below the start: 25% at 50%, 5% at 90%.
+    close(report("cdf(d, start)")[0].0.as_f64().unwrap(), 0.15);
+    close(report("P(d < start)")[0].0.as_f64().unwrap(), 0.15);
+    assert_eq!(report("median(d)")[0].0.to_string(), "2027-01-01T09:30:00");
+    close(chance(&format!("{model}let x ~ d\nreport x < start")), 0.15);
+    // A random endpoint mixes the same way.
+    let u = "let u = uniform(one_of(['2027-01-01T09:00:00', '2027-01-01T09:30:00']), '2027-01-01T10:00:00')\n";
+    assert_eq!(
+        distribution(&format!("{u}report median(u)"))[0].0.to_string(),
+        "2027-01-01T09:40:00"
+    );
 }
 
 const CRAPS: &str = r#"

@@ -25,8 +25,23 @@ pub fn level_z(level: f64, name: &str) -> OpResult<f64> {
     if level == 0.9 {
         return Ok(Z95);
     }
-    // The tail is exact for levels near 1, where `0.5 + level / 2` rounds.
-    Ok(-std_normal_quantile((1.0 - level) / 2.0))
+    if level > 0.5 {
+        // The tail is exact for levels near 1, where `0.5 + level / 2` rounds.
+        return Ok(-std_normal_quantile((1.0 - level) / 2.0));
+    }
+    // Near 0, `1 − level` rounds to 1 and loses the level. Solve
+    // erf(z / √2) = level itself, by Newton's method from its slope at 0:
+    // erf is concave above 0, so the steps rise to the root without passing it.
+    let mut z = level * (PI / 2.0).sqrt();
+    for _ in 0..8 {
+        let slope = (2.0 / PI).sqrt() * libm::exp(-z * z / 2.0);
+        let step = (libm::erf(z / SQRT_2) - level) / slope;
+        z -= step;
+        if step.abs() <= z * f64::EPSILON {
+            break;
+        }
+    }
+    Ok(z)
 }
 
 /// A continuous distribution.
@@ -1157,6 +1172,16 @@ mod tests {
         close(level_z(0.5, "estimate").unwrap(), 0.6744897501960817, 1e-14);
         close(level_z(0.99, "estimate").unwrap(), 2.5758293035489004, 1e-13);
         close(level_z(1.0 - 1e-12, "estimate").unwrap(), 7.1305065, 1e-6);
+        // Small levels keep their precision: z ≈ level × √(π/2) near 0.
+        for level in [1e-20, 1e-10, 1e-300] {
+            let z = level_z(level, "estimate").unwrap();
+            let expected = level * (PI / 2.0).sqrt();
+            assert!((z / expected - 1.0).abs() < 1e-12, "{level}: {z}");
+        }
+        for level in [1e-6, 0.01, 0.3, 0.4999999, 0.5, 0.5000001, 0.7] {
+            let z = level_z(level, "estimate").unwrap();
+            close(libm::erf(z / SQRT_2), level, 2e-16);
+        }
         for bad in [0.0, 1.0, -0.1, 1.1, f64::NAN] {
             assert!(level_z(bad, "estimate").is_err(), "{bad}");
         }

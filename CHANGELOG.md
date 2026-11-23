@@ -11,6 +11,7 @@ All notable changes to the published crates are recorded here. The format follow
 ### Fixed
 
 - Looping over a continuous distribution no longer suggests looping over its `support`, which it doesn't have.
+- A datetime `uniform` whose endpoint comes from a distribution, such as `uniform(one_of([a, b]), c)`, is one distribution of datetimes, so `median`, `cdf` and `P` of it work instead of failing.
 
 ## [0.6.2] - 2026-11-23
 
