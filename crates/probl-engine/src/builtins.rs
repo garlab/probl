@@ -779,10 +779,7 @@ pub fn call_raw(b: Builtin, args: &[Value], budget: &mut Budget) -> OpResult<Val
     if let Value::Counts(law) = v {
         return law_stat(b, law, args, budget);
     }
-    if matches!(b, B::P | B::Cdf | B::Pmf | B::Pdf)
-        && let Value::Dist(d) = v
-        && d.missing > 0.0
-    {
+    if matches!(b, B::P | B::Cdf | B::Pmf | B::Pdf) && unresolved(v) > 0.0 {
         return Err(OpError::new(format!("`{}` cannot return an exact scalar probability while the distribution has unresolved mass", b.name()))
                     .help("report a distribution comparison to retain probability bounds; scalar queries require a fully resolved distribution"));
     }
@@ -1467,6 +1464,44 @@ fn median(v: &Value, b: Builtin, budget: &mut Budget) -> OpResult<Value> {
         Builtin::MedianHigh => Ok(hi.clone()),
         _ if lo == hi => Ok(lo.clone()),
         _ => midpoint(lo, hi, budget),
+    }
+}
+
+/// A distribution's unresolved weight, including that of the distributions
+/// owning their draws that it mixes, such as datetime estimates.
+fn unresolved(v: &Value) -> f64 {
+    match v {
+        Value::Dist(d) | Value::Joint(d) => {
+            d.missing
+                + d.outcomes
+                    .iter()
+                    .map(|(x, p)| match x {
+                        Value::Joint(inner) => p * inner.missing,
+                        _ => 0.0,
+                    })
+                    .sum::<f64>()
+        }
+        _ => 0.0,
+    }
+}
+
+/// A datetime `uniform` or estimate with an argument from a distribution,
+/// such as a random level, gives a datetime law for each of its outcomes:
+/// mix them into one law, whose queries work as one level's do. Nothing else
+/// is mixed, and other built-ins' results are unchanged.
+pub fn mix_datetime_laws(b: Builtin, v: Value, budget: &mut Budget) -> OpResult<Value> {
+    use Builtin as B;
+    if !matches!(
+        b,
+        B::Uniform | B::Estimate90 | B::Estimate | B::NormalEstimate90 | B::NormalEstimate
+    ) {
+        return Ok(v);
+    }
+    match &v {
+        Value::Dist(d) if d.outcomes.iter().all(|(x, _)| matches!(x, Value::Joint(_))) => {
+            crate::joint::of(d.outcomes.clone(), d.missing, budget)
+        }
+        _ => Ok(v),
     }
 }
 

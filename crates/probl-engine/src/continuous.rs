@@ -225,10 +225,15 @@ impl Family {
     pub fn normal_estimate(lo: f64, hi: f64, z: f64, name: &str) -> OpResult<Family> {
         finite(&[lo, hi], &format!("`{name}`"))?;
         check(lo < hi, || format!("`{name}` needs its lower end below its upper end"))?;
-        Family::normal(
-            crate::stats::midpoint(lo, hi),
-            crate::stats::scaled_difference(hi, lo, 1.0 / (2.0 * z)),
-        )
+        // For a subnormal z, from a tiny level, 1 / 2z overflows: halve the
+        // width, then divide.
+        let factor = 1.0 / (2.0 * z);
+        let sd = if factor.is_finite() {
+            crate::stats::scaled_difference(hi, lo, factor)
+        } else {
+            crate::stats::scaled_difference(hi, lo, 0.5) / z
+        };
+        Family::normal(crate::stats::midpoint(lo, hi), sd)
     }
 
     /// The parameters of the beta distribution behind a PERT.

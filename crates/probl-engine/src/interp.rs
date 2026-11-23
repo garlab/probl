@@ -5204,6 +5204,7 @@ impl<'p> Engine<'p> {
             _ => ops::lift_n(values, &mut self.budget, &|a, budget| {
                 builtins::call_plain(b, a, budget)
             })
+            .and_then(|v| builtins::mix_datetime_laws(b, v, &mut self.budget))
             .map_err(at),
         }
     }

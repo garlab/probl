@@ -135,10 +135,12 @@ fn estimates_put_their_ends_at_the_level() {
     close(chance("report estimate(5, 10, one_of([80%, 90%])) > 10"), 0.075);
     // A tiny level is a wide spread, not a lost one: sd = (hi − lo) / 2z,
     // with z ≈ level × √(π/2).
-    close(
-        value("report sd(normal_estimate(-1e-20, 1e-20, 1e-20))"),
-        (2.0 / std::f64::consts::PI).sqrt(),
-    );
+    for x in ["1e-20", "1e-310"] {
+        close(
+            value(&format!("report sd(normal_estimate(-{x}, {x}, {x}))")),
+            (2.0 / std::f64::consts::PI).sqrt(),
+        );
+    }
 }
 
 #[test]
@@ -199,6 +201,61 @@ fn date_estimates_take_a_level() {
     close(chance(t), 0.1);
 }
 
+/// Only datetime laws mix: a choice between one and a datetime stays a
+/// choice, whose outcomes can be observed, and a choice between a `simulate`
+/// result and a normal draws a number each time.
+#[test]
+fn choices_that_include_owned_draws_stay_choices() {
+    let observed = outcome(
+        "let a = '2027-01-01T09:00:00'
+let b = '2027-01-01T10:00:00'
+let d = one_of([uniform(a, add_nanoseconds(a, 1)), b])
+observe b from d
+report true",
+    );
+    close(observed.evidence.expect("observed").to_f64(), 0.5);
+    for mode in ["", "@mode sample(runs: 200, seed: 1)\n"] {
+        let src = format!(
+            "{mode}let j = simulate {{
+  let x ~ normal(0, 1)
+  x
+}}
+let y ~ one_of([j, normal(2, 1)])
+report typeof y == \"float\"
+report y + 1 > 1"
+        );
+        let out = outcome(&src);
+        close(out.reports[0].chance().unwrap(), 1.0);
+    }
+}
+
+/// A mixture's outcomes months apart: each is queried in its own coordinates,
+/// to the nanosecond, as `P` compares them.
+#[test]
+fn datetime_mixture_queries_keep_nanoseconds() {
+    let model = "let a = '2027-01-01T00:00:00'
+let b = '2027-08-01T00:00:00.000000001'
+let last = add_nanoseconds(b, 1)
+let d = simulate {
+  if chance { 50% => true, else => false } {
+    let t ~ uniform(a, add_nanoseconds(a, 1))
+    t
+  } else {
+    let t ~ uniform(b, last)
+    t
+  }
+}
+";
+    let value = |q: &str| distribution(&format!("{model}report {q}"))[0].0.as_f64().unwrap();
+    close(value("cdf(d, last)"), 1.0);
+    close(value("cdf(d, b)"), 0.75);
+    close(value("pmf(d, b)"), 0.25);
+    close(value("cdf(d, add_nanoseconds(b, -1))"), 0.5);
+    for at in ["last", "b", "add_nanoseconds(b, -1)"] {
+        close(value(&format!("cdf(d, {at})")), value(&format!("P(d <= {at})")));
+    }
+}
+
 /// A random level gives one distribution of datetimes, a mixture of the
 /// estimates at each level, whose queries work as for one level.
 #[test]
@@ -213,6 +270,16 @@ let d = estimate(start, '2027-01-01T10:00:00', one_of([50%, 90%]))
     close(report("P(d < start)")[0].0.as_f64().unwrap(), 0.15);
     assert_eq!(report("median(d)")[0].0.to_string(), "2027-01-01T09:30:00");
     close(chance(&format!("{model}let x ~ d\nreport x < start")), 0.15);
+    // Unresolved weight in the level stops exact queries, as for `P`.
+    let partial = "@epsilon 0.1
+let level = simulate {
+  var n = 0
+  while chance { 50% => true, else => false } { n += 1 }
+  if n == 0 { 50% } else { 90% }
+}
+let d = estimate('2027-01-01T09:00:00', '2027-01-01T10:00:00', level)
+report cdf(d, '2027-01-01T09:00:00')";
+    assert!(error(partial).contains("unresolved mass"), "{}", error(partial));
     // A random endpoint mixes the same way.
     let u = "let u = uniform(one_of(['2027-01-01T09:00:00', '2027-01-01T09:30:00']), '2027-01-01T10:00:00')\n";
     assert_eq!(

@@ -313,23 +313,40 @@ pub(crate) fn query(b: probl_sema::Builtin, args: &[Value]) -> Option<OpResult<V
                 if crate::analytic_time::kind(&args[1]).map(Kind::name) != Some(kind.name()) {
                     return Err(bad());
                 }
-                let origin = match kind {
-                    Kind::DateTime(t) => t,
-                    Kind::Date(t) => t as i128,
-                    _ => 0,
-                };
-                let at = coordinate(&args[1], origin, &mut Budget::unlimited())?
-                    .as_f64()
-                    .ok_or_else(bad)?;
-                let p = if b == B::Cdf {
-                    m.cdf(at)
-                } else {
-                    match kind {
-                        Kind::DateTime(_) | Kind::Date(_) => m.cdf(at) - m.cdf(at - 1.0),
-                        _ => return Err(analytic::unsupported("pmf of analytic durations")),
-                    }
-                };
-                ops::computed_prob(p, b.name())?
+                if b == B::Pmf && matches!(kind, Kind::Duration(_)) {
+                    return Err(analytic::unsupported("pmf of analytic durations"));
+                }
+                // Each outcome in its own coordinates, where the query time's
+                // offset is exact near it: on one origin for all, an outcome
+                // months away would sit at a float offset too coarse to tell
+                // adjacent nanoseconds apart.
+                let mut p = crate::stats::Sum::default();
+                for (v, w) in &d.outcomes {
+                    let own = match crate::analytic_time::kind(v) {
+                        Some(Kind::DateTime(t)) => t,
+                        Some(Kind::Date(t)) => t as i128,
+                        _ => 0,
+                    };
+                    let part = match coordinate(v, own, &mut Budget::unlimited())? {
+                        Value::Analytic(a) => Part::Analytic((*a).clone()),
+                        v => Part::Point(v.as_f64().ok_or_else(bad)?),
+                    };
+                    let one = Mixture {
+                        parts: vec![(part, 1.0)],
+                    };
+                    let at = coordinate(&args[1], own, &mut Budget::unlimited())?
+                        .as_f64()
+                        .ok_or_else(bad)?;
+                    p.add(
+                        w * if b == B::Cdf {
+                            one.cdf(at)
+                        } else {
+                            one.cdf(at) - one.cdf(at - 1.0)
+                        },
+                    );
+                }
+                let total = crate::stats::sum(d.outcomes.iter().map(|(_, w)| *w));
+                ops::computed_prob(p.value() / total, b.name())?
             }
             B::Pdf => {
                 return Err(OpError::new(

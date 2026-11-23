@@ -12,6 +12,8 @@ All notable changes to the published crates are recorded here. The format follow
 
 - Looping over a continuous distribution no longer suggests looping over its `support`, which it doesn't have.
 - A datetime `uniform` whose endpoint comes from a distribution, such as `uniform(one_of([a, b]), c)`, is one distribution of datetimes, so `median`, `cdf` and `P` of it work instead of failing.
+- `cdf` and `pmf` of a distribution of datetimes whose outcomes are months apart, such as a `simulate` result, are exact to the nanosecond, as `P` is: each outcome is evaluated from its own origin.
+- `P`, `cdf`, `pmf` and `pdf` reject unresolved weight held by `simulate` results and datetime estimates, as they do for other distributions, instead of leaving it out.
 
 ## [0.6.2] - 2026-11-23
 

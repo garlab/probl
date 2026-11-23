@@ -114,17 +114,6 @@ pub fn combine(results: Vec<(Value, f64)>, missing: f64, budget: &mut Budget) ->
     if results.is_empty() {
         return Err(OpError::new("the result would be an empty distribution"));
     }
-    // Results that own their draws, like datetime estimates at a random
-    // level, mix into one such distribution, as ordinary ones do below. A
-    // world's own draws mustn't become owned, so only results without any
-    // draws can join them.
-    if results.iter().any(|(v, _)| matches!(v, Value::Joint(_)))
-        && results
-            .iter()
-            .all(|(v, _)| matches!(v, Value::Joint(_)) || !crate::analytic::contains(v))
-    {
-        return crate::joint::of(results, missing, budget);
-    }
     let mut flat = Vec::with_capacity(results.len());
     let mut missing = missing;
     for (v, w) in results {
