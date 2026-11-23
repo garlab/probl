@@ -6,8 +6,8 @@
 
 @mode sample(runs: 10_000, seed: 1)
 
-let r0 ~ 1.5 to 3              # people each case infects
-let days_sick ~ 5 to 10
+let r0 ~ estimate90(1.5, 3)  # people each case infects
+let days_sick ~ estimate90(5, 10)
 let population = 10_000
 var s = population - 10
 var i = 10

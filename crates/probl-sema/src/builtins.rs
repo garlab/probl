@@ -168,12 +168,13 @@ builtins! {
     Exponential = "exponential", 1..=1, Lift, true;
     Triangular = "triangular", 3..=3, Lift, true;
     Pert = "pert", 3..=3, Lift, true;
-    NormalRange = "normal_range", 2..=2, Lift, true;
+    Estimate90 = "estimate90", 2..=2, Lift, true;
+    Estimate = "estimate", 3..=3, Lift, true;
+    NormalEstimate90 = "normal_estimate90", 2..=2, Lift, true;
+    NormalEstimate = "normal_estimate", 3..=3, Lift, true;
     Mixture = "mixture", 1..=1, Raw, true;
     Truncate = "truncate", 3..=3, Raw, true;
     Bins = "bins", 2..=2, Raw, true;
-    /// `a to b`.
-    To = "to", 2..=2, Lift, false;
     // Questions about distributions
     P = "P", 1..=1, Raw, true;
     Mean = "mean", 1..=1, Raw, true;
@@ -294,7 +295,9 @@ impl Builtin {
     pub fn probability_parameter(self, index: usize) -> bool {
         matches!(
             (self, index),
-            (Self::Bernoulli | Self::Geometric | Self::Odds | Self::Logit, 0) | (Self::Binomial | Self::Quantile, 1)
+            (Self::Bernoulli | Self::Geometric | Self::Odds | Self::Logit, 0)
+                | (Self::Binomial | Self::Quantile, 1)
+                | (Self::Estimate | Self::NormalEstimate, 2)
         )
     }
     pub fn from_name(name: &str) -> Option<Builtin> {

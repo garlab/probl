@@ -4,6 +4,14 @@ All notable changes to the published crates are recorded here. The format follow
 
 ## [Unreleased]
 
+### Changed
+
+- An estimate is written `estimate90(lo, hi)`, not `lo to hi`, which read like the range `lo..hi`. It's the same distribution: a lognormal for positive numbers, or a normal timing estimate for dates and datetimes, 90% sure to be between its ends. `estimate(lo, hi, level)` states another level, as a central interval: `estimate(5, 10, 80%)` has its 10% and 90% points at 5 and 10. `normal_range(lo, hi)` is now `normal_estimate90(lo, hi)`, with `normal_estimate(lo, hi, level)` beside it. For this release, `a to b` and `normal_range` are compile errors that say what to write instead ([estimates](docs/design/estimates.md)).
+
+### Fixed
+
+- Looping over a continuous distribution no longer suggests looping over its `support`, which it doesn't have.
+
 ## [0.6.2] - 2026-11-23
 
 The crates are unchanged from 0.6.1. Version 0.6.1 reached crates.io and `ghcr.io/garlab/probl`, but its GitHub release, which holds the source archive and the browser bundle, failed to publish, so Homebrew and the hosted playground stayed at 0.6.0. 0.6.2 publishes everywhere.

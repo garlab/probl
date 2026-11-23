@@ -450,10 +450,12 @@ pub(crate) fn project(b: probl_sema::Builtin, a: &Analytic, budget: &mut Budget)
 
 /// A continuous interval on the relative clock, rounded to nanoseconds when
 /// drawn. The exact epoch is never folded into a binary64 timestamp.
-pub(crate) fn distribution(b: probl_sema::Builtin, lo: DateTime, hi: DateTime, budget: &mut Budget) -> OpResult<Value> {
+/// Uniform when `z` is `None`; otherwise a normal estimate whose central
+/// interval, at the level with normal quantile `z`, runs from `lo` to `hi`.
+pub(crate) fn distribution(lo: DateTime, hi: DateTime, z: Option<f64>, budget: &mut Budget) -> OpResult<Value> {
     use crate::{continuous::Family, dist::Dist};
     let width = hi.total_nanos() - lo.total_nanos();
-    if width == 0 && b == probl_sema::Builtin::Uniform {
+    if width == 0 && z.is_none() {
         return Ok(Dist::from_pairs(vec![(Value::DateTime(lo), 1.0)], 0.0).into_value());
     }
     if width <= 0 {
@@ -462,10 +464,9 @@ pub(crate) fn distribution(b: probl_sema::Builtin, lo: DateTime, hi: DateTime, b
             "datetime interval needs its lower endpoint before its upper endpoint",
         ));
     }
-    let family = if b == probl_sema::Builtin::Uniform {
-        Family::uniform(0.0, width as f64)?
-    } else {
-        Family::normal_range(0.0, width as f64)?
+    let family = match z {
+        None => Family::uniform(0.0, width as f64)?,
+        Some(z) => Family::normal_estimate(0.0, width as f64, z, "a datetime estimate")?,
     };
     let v = datetime(
         Value::Analytic(Arc::new(Analytic::new(0, family))),

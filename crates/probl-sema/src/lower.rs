@@ -941,7 +941,22 @@ impl<'a> Lowerer<'a> {
         names
     }
 
+    /// A built-in that was renamed: say what it's called now.
+    fn retired_builtin(&mut self, name: &str, span: Span) -> bool {
+        if name != "normal_range" {
+            return false;
+        }
+        self.error(span, "`normal_range` is now `normal_estimate90`").help(
+            "`normal_estimate90(lo, hi)` is the same normal, 90% sure to be between lo and hi; \
+             `normal_estimate(lo, hi, level)` takes another level",
+        );
+        true
+    }
+
     fn unknown_name(&mut self, name: &str, span: Span) {
+        if self.retired_builtin(name, span) {
+            return;
+        }
         let suggestion = closest(name, &self.visible_names());
         let diag = self.error(span, format!("unknown name `{name}`"));
         if let Some(s) = suggestion {
@@ -3521,7 +3536,11 @@ impl<'a> Lowerer<'a> {
         let mut values = self.operands_after(vec![l], &[rhs], out).into_iter();
         let (l, r) = (values.next().unwrap(), values.next().unwrap());
         if op == BinOp::To {
-            return builtin(Builtin::To, vec![l, r], span);
+            self.error(span, "`a to b` is now written `estimate90(a, b)`").help(
+                "`estimate90(a, b)` is the same estimate, 90% sure to be between a and b; \
+                 for the integers from a to b, write `a..b`",
+            );
+            return lit(Lit::Unit, span);
         }
         binary(op, l, r, span)
     }
@@ -3786,7 +3805,7 @@ impl<'a> Lowerer<'a> {
         } else if Constant::from_name(&name.name).is_some() {
             self.error(name.span, format!("`{}` is a constant, not a function", name.name))
                 .help(format!("use `{}` without parentheses", name.name));
-        } else {
+        } else if !self.retired_builtin(&name.name, name.span) {
             let suggestion = closest(&name.name, &self.visible_names());
             let d = self.error(name.span, format!("unknown function `{}`", name.name));
             if let Some(s) = suggestion {
@@ -3814,7 +3833,7 @@ impl<'a> Lowerer<'a> {
             } else {
                 format!("{min} to {max} arguments")
             };
-            self.error(
+            let d = self.error(
                 span,
                 format!(
                     "`{}` takes {expected}, but {n} {} given",
@@ -3822,6 +3841,12 @@ impl<'a> Lowerer<'a> {
                     if n == 1 { "was" } else { "were" }
                 ),
             );
+            if matches!(b, Builtin::Estimate | Builtin::NormalEstimate) && n == 2 {
+                d.help(format!(
+                    "give the level, like `{0}(lo, hi, 80%)`, or write `{0}90(lo, hi)` for 90%",
+                    b.name()
+                ));
+            }
         }
     }
 

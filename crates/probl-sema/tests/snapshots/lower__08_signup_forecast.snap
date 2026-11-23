@@ -16,7 +16,7 @@ fn#0 the top level ()
     observe day_4.signups from binomial(day_4.visitors, rate_1)    [live: rate_1 $2 $3]
   }
   report (* rate_1 100) as "conversion rate (%)"    [live: rate_1]
-  daily_visitors_5 ~ to(300, 500)    [live: rate_1 daily_visitors_5]
+  daily_visitors_5 ~ estimate90(300, 500)    [live: rate_1 daily_visitors_5]
   next_month_6 ~ binomial(round((* 30 daily_visitors_5)), rate_1)    [live: next_month_6]
   report next_month_6 as "sign-ups next month"    [live: next_month_6]
   report (>= next_month_6 400) as "at least 400 sign-ups"    [live: ]

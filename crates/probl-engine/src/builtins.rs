@@ -52,9 +52,13 @@ fn call_plain_inner(b: Builtin, args: &[Value], budget: &mut Budget) -> OpResult
         return crate::analytic_time::project(b, x, budget);
     }
     match b {
-        B::Uniform | B::To if matches!(a(0), Value::DateTime(_)) || matches!(a(1), Value::DateTime(_)) => {
-            let (Value::DateTime(lo), Value::DateTime(hi))=(a(0),a(1)) else { return Err(OpError::new("datetime intervals need two datetime endpoints")); };
-            crate::analytic_time::distribution(b,*lo,*hi,budget)
+        B::Uniform | B::Estimate90 | B::Estimate | B::NormalEstimate90 | B::NormalEstimate
+            if matches!(a(0), Value::DateTime(_)) || matches!(a(1), Value::DateTime(_)) =>
+        {
+            let (Value::DateTime(lo), Value::DateTime(hi)) = (a(0), a(1)) else {
+                return Err(OpError::new("datetime intervals need two datetime endpoints"));
+            };
+            crate::analytic_time::distribution(*lo, *hi, estimate_z(b, args)?, budget)
         }
         B::Min | B::Max if args.iter().any(|v| matches!(v, Value::Analytic(_))) => {
             let want_max = b == B::Max;
@@ -469,8 +473,10 @@ fn call_plain_inner(b: Builtin, args: &[Value], budget: &mut Budget) -> OpResult
             number(a(0), "lognormal")?,
             number(a(1), "lognormal")?,
         )),
-        B::Uniform | B::To if matches!(a(0), Value::Date(_)) || matches!(a(1), Value::Date(_)) => {
-            date_distribution(b, a(0), a(1), budget)
+        B::Uniform | B::Estimate90 | B::Estimate | B::NormalEstimate90 | B::NormalEstimate
+            if matches!(a(0), Value::Date(_)) || matches!(a(1), Value::Date(_)) =>
+        {
+            date_distribution(b, a(0), a(1), estimate_z(b, args)?, budget)
         }
         B::Uniform => continuous(Family::uniform(number(a(0), "uniform")?, number(a(1), "uniform")?)),
         B::Beta => continuous(Family::beta(number(a(0), "beta")?, number(a(1), "beta")?)),
@@ -486,11 +492,16 @@ fn call_plain_inner(b: Builtin, args: &[Value], budget: &mut Budget) -> OpResult
             number(a(1), "pert")?,
             number(a(2), "pert")?,
         )),
-        B::NormalRange => continuous(Family::normal_range(
-            number(a(0), "normal_range")?,
-            number(a(1), "normal_range")?,
-        )),
-        B::To => continuous(Family::estimate(number(a(0), "to")?, number(a(1), "to")?)),
+        B::Estimate90 | B::Estimate => {
+            let (lo, hi) = (number(a(0), b.name())?, number(a(1), b.name())?);
+            let z = estimate_z(b, args)?.expect("an estimate has a level");
+            continuous(Family::estimate(lo, hi, z, b.name()))
+        }
+        B::NormalEstimate90 | B::NormalEstimate => {
+            let (lo, hi) = (number(a(0), b.name())?, number(a(1), b.name())?);
+            let z = estimate_z(b, args)?.expect("an estimate has a level");
+            continuous(Family::normal_estimate(lo, hi, z, b.name()))
+        }
         B::Mixture | B::Truncate | B::Bins => {
             Err(OpError::unsupported(format!("`{}` isn't implemented yet", b.name())))
         }
@@ -1459,28 +1470,44 @@ fn median(v: &Value, b: Builtin, budget: &mut Budget) -> OpResult<Value> {
     }
 }
 
-fn date_distribution(b: Builtin, a: &Value, z: &Value, budget: &mut Budget) -> OpResult<Value> {
+/// The normal quantile of an estimate's level, or `None` for `uniform`.
+fn estimate_z(b: Builtin, args: &[Value]) -> OpResult<Option<f64>> {
+    use crate::continuous::{Z95, level_z};
+    match b {
+        Builtin::Estimate90 | Builtin::NormalEstimate90 => Ok(Some(Z95)),
+        Builtin::Estimate | Builtin::NormalEstimate => {
+            let level = ops::to_prob(&args[2])?;
+            level_z(level, b.name()).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `uniform` over whole dates, or, with the normal quantile of an estimate's
+/// level, a normal timing estimate rounded to days.
+fn date_distribution(b: Builtin, a: &Value, z: &Value, normal_z: Option<f64>, budget: &mut Budget) -> OpResult<Value> {
     let (a, z) = (date_value(a, b.name())?, date_value(z, b.name())?);
-    if a > z || (b == Builtin::To && a == z) {
+    if a > z || (normal_z.is_some() && a == z) {
         return Err(OpError::fault(
             Fault::DomainError,
-            if b == Builtin::To {
+            if normal_z.is_some() {
                 "a date estimate needs its first date before its second"
             } else {
                 "uniform dates need the lower date at or before the upper date"
             },
         ));
     }
-    if b == Builtin::Uniform {
+    let Some(normal_z) = normal_z else {
         let count = (i64::from(z) - i64::from(a) + 1) as u64;
         budget.outcomes(u128::from(count))?;
         budget.work(count)?;
         return Ok(Dist::uniform((a..=z).map(Value::Date).collect()).into_value());
-    }
-    // Calendar positions have no meaningful zero. Use a symmetric normal 90%
-    // interval and round it to days. Materialize the same finite law in both
-    // modes, omitting less than 1e-18 total tail mass, as for count laws.
-    let law = Family::normal_range(f64::from(a), f64::from(z))?;
+    };
+    // Calendar positions have no meaningful zero. Use a symmetric normal
+    // interval at the level and round it to days. Materialize the same finite
+    // law in both modes, omitting less than 1e-18 total tail mass, as for
+    // count laws.
+    let law = Family::normal_estimate(f64::from(a), f64::from(z), normal_z, b.name())?;
     let (mean, sd) = (law.mean(), law.sd());
     let cdf = crate::continuous::std_normal_cdf;
     let outside = cdf((f64::from(dates::MIN) - 0.5 - mean) / sd) + cdf((mean - f64::from(dates::MAX) - 0.5) / sd);
@@ -1607,8 +1634,14 @@ fn iter_items(v: &Value, budget: &mut Budget) -> OpResult<Value> {
             Ok(Value::list(s.keys().cloned().collect()))
         }
         Value::Str(s) => crate::text::chars(s, budget).map(Value::list),
-        v if v.is_uncertain() => Err(OpError::new(format!("can't loop over a {}", v.kind()))
-            .help("draw a value first with `~`, or loop over `support(…)`")),
+        // A continuous distribution has no support to list.
+        v if v.is_uncertain() => Err(OpError::new(format!("can't loop over a {}", v.kind())).help(
+            if continuous_parts(v) {
+                "draw a value first with `~`"
+            } else {
+                "draw a value first with `~`, or loop over `support(…)`"
+            },
+        )),
         other => Err(OpError::new(format!("can't loop over {}", article(&other.kind())))),
     }
 }

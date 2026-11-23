@@ -14,10 +14,10 @@ fn next_month(m: Market): Market {
   }
 }
 
-let price = 49                 # $ per customer per month
-let churn ~ 3% to 7%           # share of customers who leave each month: uncertain, but fixed
+let price = 49                     # $ per customer per month
+let churn ~ estimate90(3%, 7%)     # share of customers who leave each month: uncertain, but fixed
 var market ~ one_of([Boom: 20%, Steady: 60%, Slump: 20%])
-var signups ~ 60 to 150        # new customers per month at launch
+var signups ~ estimate90(60, 150)  # new customers per month at launch
 var customers = 0
 
 for month in 1..18 {
@@ -28,9 +28,9 @@ for month in 1..18 {
 
   market = next_month(market)
   let growth ~ match market {  # month-on-month growth in sign-ups
-    Boom   => 8% to 20%
-    Steady => 1% to 6%
-    Slump  => normal_range(-8%, 0%)   # growth can be negative: say which shape you mean
+    Boom   => estimate90(8%, 20%)
+    Steady => estimate90(1%, 6%)
+    Slump  => normal_estimate90(-8%, 0%)   # growth can be negative: say which shape you mean
   }
   signups *= 1 + growth
 }

@@ -7,19 +7,19 @@
 let start = '2026-09-28'
 
 # Phases
-let groundwork ~ 1 to 2    # P0  workspace, CI, test harness
-let front_end  ~ 3 to 5    # P1  lexer, parser, diagnostics, single-world interpreter
-let worlds     ~ 4 to 7    # P2  world sets, splitting, merging, loops, reports
-let discrete   ~ 3 to 5    # P3  discrete distributions, simulate, observe
-let sampling   ~ 4 to 6    # P4  continuous distributions, sampling modes, dates
-let inspection ~ 2 to 4    # P5  traces, explain, JSON and HTML output
-let tooling    ~ 5 to 8    # P6  static types, formatter, language server
+let groundwork ~ estimate90(1, 2)    # P0  workspace, CI, test harness
+let front_end  ~ estimate90(3, 5)    # P1  lexer, parser, diagnostics, single-world interpreter
+let worlds     ~ estimate90(4, 7)    # P2  world sets, splitting, merging, loops, reports
+let discrete   ~ estimate90(3, 5)    # P3  discrete distributions, simulate, observe
+let sampling   ~ estimate90(4, 6)    # P4  continuous distributions, sampling modes, dates
+let inspection ~ estimate90(2, 4)    # P5  traces, explain, JSON and HTML output
+let tooling    ~ estimate90(5, 8)    # P6  static types, formatter, language server
 
 # Risks: each one either happens or it doesn't
-let merge_redesign ~ chance { 35% => 1 to 3, else => 0 }   # merging and liveness need a second design
-let slow_engine    ~ chance { 25% => 1 to 4, else => 0 }   # the game examples are too slow at first
-let weak_sampler   ~ chance { 30% => 1 to 3, else => 0 }   # likelihood weighting struggles on real models
-let overhead       ~ 10% to 30%                     # reviews, bugs, everything else
+let merge_redesign ~ chance { 35% => estimate90(1, 3), else => 0 }   # merging and liveness need a second design
+let slow_engine    ~ chance { 25% => estimate90(1, 4), else => 0 }   # the game examples are too slow at first
+let weak_sampler   ~ chance { 30% => estimate90(1, 3), else => 0 }   # likelihood weighting struggles on real models
+let overhead       ~ estimate90(10%, 30%)           # reviews, bugs, everything else
 let holidays = 2                                    # weeks off around the new year
 
 fn ship_date(weeks: float): date {

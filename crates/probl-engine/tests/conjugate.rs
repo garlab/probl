@@ -55,7 +55,7 @@ let p ~ beta(2, 3)
 let r ~ gamma(2, 1)
 let m ~ normal(0, 1)
 let q ~ beta(1, 1)
-let s ~ 3 to 7
+let s ~ estimate90(3, 7)
 observe true from bernoulli(prob(p))
 observe 3 from poisson(r)
 observe 0.5 from normal(m, 1)
@@ -493,7 +493,7 @@ fn the_output_does_not_depend_on_threads() {
 fn programs_without_conjugate_observations_are_unchanged() {
     for src in [
         "@mode sample(runs: 2000, seed: 4)\nlet x ~ normal(0, 1)\nobserve x > 0\nreport x",
-        "@mode sample(runs: 2000, seed: 4)\nlet s ~ 3 to 7\nobserve 2 from poisson(s)\nreport s",
+        "@mode sample(runs: 2000, seed: 4)\nlet s ~ estimate90(3, 7)\nobserve 2 from poisson(s)\nreport s",
         "@mode sample(runs: 2000, seed: 4)\nlet p ~ beta(2, 3)\nlet q = p\nobserve true from bernoulli(prob(q))\nreport p",
     ] {
         assert_eq!(output(src), exec(src, &without()).unwrap().output, "{src}");

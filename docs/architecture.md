@@ -126,7 +126,7 @@ The [September design and architecture audit](design/project-audit.md) is retain
 | D3: evidence/report scopes | Local evidence inside `simulate`; no observation after a report in the same scope; per-visit reports identified |
 | D4: inference estimators | Independent sampling, per-run uncertainty and exact conjugate updates; more advanced methods deferred pending contracts |
 | D5: state explosion | Liveness, deferred draws and cyclic-state solvers help supported models; sampling remains necessary for larger spaces |
-| D6: interval assumptions | Positive `a to b` estimates are lognormal; `normal_range` is explicit |
+| D6: interval assumptions | Positive `estimate90(a, b)` estimates are lognormal; `normal_estimate90` is explicit, and `estimate(a, b, level)` states its level |
 | I1: numerical accuracy | Extended-exponent weights, approximation labels and retained missing mass |
 | I2: evaluation order | Left-to-right lowering and effect-aware optimization |
 | I3: resource limits and crashes | Host budgets, cancellation, parser limits and native panic handling; isolation is still a host concern |

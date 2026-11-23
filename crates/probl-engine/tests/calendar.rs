@@ -86,12 +86,12 @@ fn date_distributions_are_discrete_and_estimates_preserve_translation() {
         report mean(d) == '2024-02-29' and median(d) == '2024-02-29'
         report pmf(uniform('0001-01-01','0001-01-01'),'0001-01-01') == 100%
         report pmf(uniform('9999-12-31','9999-12-31'),'9999-12-31') == 100%
-        let estimate = '2027-01-01' to '2027-01-11'
+        let estimate = estimate90('2027-01-01', '2027-01-11')
         report typeof estimate == "dist[date]"
         report quantile(estimate,5%) == '2027-01-01' and quantile(estimate,95%) == '2027-01-11'
         report median(estimate) == '2027-01-06' and mean(estimate) == '2027-01-06'
         report pmf(estimate,'2027-01-01') == pmf(estimate,'2027-01-11')
-        let shifted = '1969-12-27' to '1970-01-06'
+        let shifted = estimate90('1969-12-27', '1970-01-06')
         report pmf(shifted,'1969-12-27') == pmf(estimate,'2027-01-01')
         report P(estimate < '2027-01-01') < 5% and P(estimate <= '2027-01-11') > 95%
         let x ~ d
@@ -101,16 +101,16 @@ fn date_distributions_are_discrete_and_estimates_preserve_translation() {
     for source in [
         "report uniform('2024-01-02','2024-01-01')",
         "report uniform('2024-01-01',1)",
-        "report '2024-01-01' to '2024-01-01'",
-        "report '2024-01-02' to '2024-01-01'",
-        "report '0001-01-01' to '0001-02-01'",
-        "report '9999-12-01' to '9999-12-31'",
+        "report estimate90('2024-01-01', '2024-01-01')",
+        "report estimate90('2024-01-02', '2024-01-01')",
+        "report estimate90('0001-01-01', '0001-02-01')",
+        "report estimate90('9999-12-01', '9999-12-31')",
     ] {
         assert!(!error(source).is_empty(), "{source}");
     }
     for source in [
         "report uniform('2024-01-01','2024-12-31')",
-        "report '2024-01-01' to '2024-12-31'",
+        "report estimate90('2024-01-01', '2024-12-31')",
     ] {
         let options = Options {
             limits: Limits {

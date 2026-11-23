@@ -142,11 +142,13 @@ pub fn category(b: Builtin) -> &'static str {
         | B::Exponential
         | B::Triangular
         | B::Pert
-        | B::NormalRange
+        | B::Estimate90
+        | B::Estimate
+        | B::NormalEstimate90
+        | B::NormalEstimate
         | B::Mixture
         | B::Truncate
-        | B::Bins
-        | B::To => "Distributions",
+        | B::Bins => "Distributions",
         B::P
         | B::Mean
         | B::Sd
@@ -661,7 +663,7 @@ pub fn builtin(b: Builtin) -> Option<Doc> {
         ),
         B::Lognormal => doc(
             "lognormal(mu: float, sigma: float) -> dist[float]",
-            "The distribution whose logarithm is `normal(mu, sigma)`. For an estimate, `a to b` is easier.",
+            "The distribution whose logarithm is `normal(mu, sigma)`. For an estimate, `estimate90(lo, hi)` is easier.",
         ),
         B::Uniform => doc(
             "uniform(lo: float or date or datetime, hi: float or date or datetime) -> dist[float] or dist[date] or dist[datetime]",
@@ -687,17 +689,25 @@ pub fn builtin(b: Builtin) -> Option<Doc> {
             "pert(lo, mode, hi) -> dist[float]",
             "From `lo` to `hi`, most likely at `mode`, smoother than `triangular`: a beta distribution stretched over the range.",
         ),
-        B::NormalRange => doc(
-            "normal_range(lo: float, hi: float) -> dist[float]",
-            "The normal distribution with a 90% chance of falling between `lo` and `hi`. Unlike `lo to hi`, it can be negative.",
+        B::Estimate90 => doc(
+            "estimate90(lo: float or date or datetime, hi: float or date or datetime) -> dist[float] or dist[date] or dist[datetime]",
+            "An estimate 90% sure to be between `lo` and `hi`, which are its 5% and 95% points; 10% of values fall outside. Positive numbers give a lognormal. Two dates or datetimes give a normal timing estimate rounded to days or nanoseconds; the points belong to the normal before rounding. Date laws omit less than 1e-18 tail probability; datetime laws retain analytic rounding; probability outside years 1–9999 at CDF precision is rejected. For numbers that can be zero or negative, use `normal_estimate90`.",
+        ),
+        B::Estimate => doc(
+            "estimate(lo: float or date or datetime, hi: float or date or datetime, level: prob) -> dist[float] or dist[date] or dist[datetime]",
+            "An estimate with a chance `level` of falling between `lo` and `hi`, as a central interval: `estimate(5, 10, 80%)` has its 10% and 90% points at 5 and 10. The level is strictly between 0 and 100%. Shapes as for `estimate90`, which is `estimate(lo, hi, 90%)`.",
+        ),
+        B::NormalEstimate90 => doc(
+            "normal_estimate90(lo: float or date or datetime, hi: float or date or datetime) -> dist[float] or dist[date] or dist[datetime]",
+            "The normal distribution 90% sure to be between `lo` and `hi`, its 5% and 95% points. Unlike `estimate90`, it can be zero or negative. Dates and datetimes give the same timing estimate as `estimate90`.",
+        ),
+        B::NormalEstimate => doc(
+            "normal_estimate(lo: float or date or datetime, hi: float or date or datetime, level: prob) -> dist[float] or dist[date] or dist[datetime]",
+            "The normal distribution with a chance `level` of falling between `lo` and `hi`, as a central interval. The level is strictly between 0 and 100%. `normal_estimate90` is `normal_estimate(lo, hi, 90%)`.",
         ),
         B::Mixture => doc("mixture(…)", "Not implemented yet."),
         B::Truncate => doc("truncate(d, lo, hi)", "Not implemented yet."),
         B::Bins => doc("bins(d, n)", "Not implemented yet."),
-        B::To => doc(
-            "a to b",
-            "A 90% estimate with a < b. Positive numbers give a lognormal; two dates or datetimes give a symmetric normal timing estimate rounded to days or nanoseconds. Calendar endpoints are the underlying 5% and 95% points. Date laws omit less than 1e-18 tail probability. Datetime laws retain analytic rounding; probability outside years 1–9999 at CDF precision is rejected. Outcome and work limits apply.",
-        ),
         // Statistics and probabilities
         B::P => doc(
             "P(d: dist[bool]) -> prob",
@@ -991,7 +1001,7 @@ pub const READ: Doc = Doc {
 pub const KEYWORDS: &[&str] = &[
     "let", "var", "fn", "return", "if", "else", "for", "in", "while", "loop", "repeat", "break", "continue", "match",
     "chance", "observe", "score", "from", "report", "by", "as", "simulate", "type", "enum", "with", "and", "or", "not",
-    "div", "mod", "to", "true", "false", "import", "export", "test", "expect", "typeof", "try", "catch",
+    "div", "mod", "true", "false", "import", "export", "test", "expect", "typeof", "try", "catch",
 ];
 
 pub fn keyword(word: &str) -> Option<Doc> {
@@ -1075,7 +1085,6 @@ pub fn keyword(word: &str) -> Option<Doc> {
         ),
         "div" => doc("a div b", "Integer division, rounded down."),
         "mod" => doc("a mod b", "The remainder of `a div b`, with the sign of `b`."),
-        "to" => builtin(Builtin::To),
         "true" | "false" => doc("true, false", "The two facts."),
         "import" => doc(
             "import { name, other as alias } from \"./file.probl\"",
@@ -1105,7 +1114,7 @@ mod tests {
     fn every_public_built_in_is_documented() {
         for &b in Builtin::ALL {
             let d = builtin(b);
-            assert_eq!(d.is_some(), b.is_public() || b == Builtin::To, "{}", b.name());
+            assert_eq!(d.is_some(), b.is_public(), "{}", b.name());
             assert_eq!(category(b) == "Internal", d.is_none(), "{}", b.name());
         }
         for word in KEYWORDS {

@@ -40,9 +40,9 @@ fn comparisons_with_numbers_are_exact_when_enumerating() {
     close(chance("report 1.96 < normal(0, 1)"), 0.024997895148220435);
     close(chance("report uniform(0, 10) <= 2.5"), 0.25);
     close(chance("report normal(0, 1) == 0"), 0.0);
-    // `a to b`: 5% and 95% quantiles at a and b.
-    close(chance("report 3% to 7% < 3%"), 0.05);
-    close(chance("report normal_range(-8%, 0%) > 0%"), 0.05);
+    // `estimate90(a, b)`: 5% and 95% quantiles at a and b.
+    close(chance("report estimate90(3%, 7%) < 3%"), 0.05);
+    close(chance("report normal_estimate90(-8%, 0%) > 0%"), 0.05);
     // Against a distribution of numbers: each outcome, weighted.
     close(chance("report uniform(0, 6) < d6"), 3.5 / 6.0);
 }
@@ -52,13 +52,13 @@ fn questions_use_the_formulas() {
     let value = |src: &str| distribution(src)[0].0.as_f64().unwrap();
     close(value("report mean(normal(3, 2))"), 3.0);
     close(value("report sd(uniform(0, 12))"), 12f64.sqrt());
-    close(value("report median(3% to 7%)"), (0.03f64 * 0.07).sqrt());
+    close(value("report median(estimate90(3%, 7%))"), (0.03f64 * 0.07).sqrt());
     close(value("report cdf(exponential(2), 1)"), 1.0 - (-2f64).exp());
     close(
         value("report pdf(normal(0, 1), 0)"),
         1.0 / (2.0 * std::f64::consts::PI).sqrt(),
     );
-    assert!((value("report quantile(normal_range(-8%, 0%), 0.05)") + 0.08).abs() < 1e-9);
+    assert!((value("report quantile(normal_estimate90(-8%, 0%), 0.05)") + 0.08).abs() < 1e-9);
     // A mixture of a distribution and a number.
     close(value("report mean(one_of([normal(0, 1), 10]))"), 5.0);
 }
@@ -85,10 +85,112 @@ fn unsupported_continuous_operations_need_sampling() {
 
 #[test]
 fn estimates_need_positive_ends() {
-    let e = error("report 0 to 5 > 1");
-    assert!(e.contains("two positive numbers") && e.contains("normal_range"), "{e}");
-    assert!(error("report 5 to 1 > 1").contains("below"));
+    let e = error("report estimate90(0, 5) > 1");
+    assert!(
+        e.contains("two positive numbers") && e.contains("normal_estimate90(lo, hi)"),
+        "{e}"
+    );
+    let e = error("report estimate(-1, 5, 80%) > 1");
+    assert!(
+        e.contains("two positive numbers") && e.contains("normal_estimate(lo, hi, level)"),
+        "{e}"
+    );
+    assert!(error("report estimate90(5, 1) > 1").contains("below"));
+    assert!(error("report normal_estimate(1, 1, 50%) > 1").contains("below"));
     assert!(error("report normal(0, 0) > 1").contains("above 0"));
+}
+
+/// docs/design/estimates.md: the level is a central interval, shown where
+/// the estimate is written, and 90% is `estimate90` exactly.
+#[test]
+fn estimates_put_their_ends_at_the_level() {
+    let value = |src: &str| distribution(src)[0].0.as_f64().unwrap();
+    for (lo, hi) in [("5", "10"), ("3%", "7%"), ("0.001", "1e6")] {
+        for (a, b) in [("estimate", "estimate90"), ("normal_estimate", "normal_estimate90")] {
+            for q in ["0.01", "0.3", "0.5", "0.95"] {
+                let exact = format!("{a}({lo}, {hi}, 90%)");
+                let named = format!("{b}({lo}, {hi})");
+                assert_eq!(
+                    value(&format!("report quantile({exact}, {q})")).to_bits(),
+                    value(&format!("report quantile({named}, {q})")).to_bits(),
+                    "{exact} at {q}"
+                );
+            }
+        }
+    }
+    for (level, low, high) in [
+        ("50%", 0.25, 0.75),
+        ("80%", 0.1, 0.9),
+        ("99%", 0.005, 0.995),
+        ("99.99%", 0.00005, 0.99995),
+    ] {
+        for (f, lo, hi) in [("estimate", 5.0, 10.0), ("normal_estimate", -3.0, 2.0)] {
+            let d = format!("{f}({lo}, {hi}, {level})");
+            let at = |p: f64| value(&format!("report quantile({d}, {p})"));
+            assert!((at(low) - lo).abs() < 1e-9 * hi, "{d}: {}", at(low));
+            assert!((at(high) - hi).abs() < 1e-9 * hi, "{d}: {}", at(high));
+        }
+    }
+    // A level from a distribution makes a mixture of estimates.
+    close(chance("report estimate(5, 10, one_of([80%, 90%])) > 10"), 0.075);
+}
+
+#[test]
+fn estimate_levels_are_strictly_between_0_and_100_percent() {
+    for level in ["0%", "100%", "0", "1"] {
+        let e = error(&format!("report estimate(5, 10, {level}) > 6"));
+        assert!(e.contains("strictly between 0% and 100%"), "{level}: {e}");
+    }
+    assert!(compile_error("report estimate(5, 10, 1.5) > 6").contains("between 0 and 1"));
+    assert!(error("let l = -0.5\nreport normal_estimate(5, 10, l) > 6").contains("between 0 and 1"));
+    assert!(error("report estimate(5, 10, one_of([50%, 100%])) > 6").contains("strictly between"));
+    let e = compile_error("report estimate(5, 10) > 6");
+    assert!(
+        e.contains("takes 3 arguments") && e.contains("estimate90(lo, hi)"),
+        "{e}"
+    );
+}
+
+/// The transition release: the old spellings say what to write instead.
+#[test]
+fn to_and_normal_range_say_what_replaced_them() {
+    let e = compile_error("let x ~ 5 to 10\nreport x");
+    assert!(
+        e.contains("`a to b` is now written `estimate90(a, b)`") && e.contains("`a..b`"),
+        "{e}"
+    );
+    for src in ["report normal_range(-1, 1) > 0", "let f = normal_range\nreport 1"] {
+        let e = compile_error(src);
+        assert!(e.contains("`normal_range` is now `normal_estimate90`"), "{e}");
+    }
+    // A program's own function of that name is still its own.
+    let own = distribution("fn normal_range(a, b) { a + b }\nreport normal_range(1, 2)");
+    close(own[0].0.as_f64().unwrap(), 3.0);
+    // Looping over a continuous distribution doesn't suggest its support.
+    let e = error("for i in estimate90(1, 5) { print(i) }");
+    assert!(e.contains("can't loop over") && !e.contains("support"), "{e}");
+}
+
+/// Dates and datetimes take the level too, before rounding.
+#[test]
+fn date_estimates_take_a_level() {
+    let start = "'2027-01-01'";
+    let end = "'2027-01-10'";
+    let early = |d: &str| chance(&format!("let d ~ {d}\nreport d < {start}"));
+    let at_90 = early(&format!("estimate90({start}, {end})"));
+    assert_eq!(
+        at_90.to_bits(),
+        early(&format!("estimate({start}, {end}, 90%)")).to_bits()
+    );
+    assert_eq!(
+        at_90.to_bits(),
+        early(&format!("normal_estimate90({start}, {end})")).to_bits()
+    );
+    // Rounding to whole days moves the share near the ends.
+    assert!((at_90 - 0.0338).abs() < 5e-5, "{at_90}");
+    assert!(early(&format!("estimate({start}, {end}, 50%)")) > 0.2);
+    let t = "let t ~ estimate('2027-01-01T09:00:00', '2027-01-01T10:00:00', 80%)\nreport t < '2027-01-01T09:00:00'";
+    close(chance(t), 0.1);
 }
 
 const CRAPS: &str = r#"

@@ -12,6 +12,23 @@ use std::fmt;
 /// this many standard deviations on each side of its centre.
 pub const Z95: f64 = 1.644853626951472;
 
+/// The standard normal quantile that puts `level` of a normal's probability
+/// between −z and z: `Z95` at 90%, so `estimate(lo, hi, 90%)` is
+/// `estimate90(lo, hi)` exactly.
+pub fn level_z(level: f64, name: &str) -> OpResult<f64> {
+    if !(level > 0.0 && level < 1.0) {
+        return Err(OpError::fault(
+            Fault::DomainError,
+            format!("`{name}` needs a level strictly between 0% and 100%"),
+        ));
+    }
+    if level == 0.9 {
+        return Ok(Z95);
+    }
+    // The tail is exact for levels near 1, where `0.5 + level / 2` rounds.
+    Ok(-std_normal_quantile((1.0 - level) / 2.0))
+}
+
 /// A continuous distribution.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Family {
@@ -166,30 +183,36 @@ impl Family {
         Ok(Family::Pert { lo, mode, hi })
     }
 
-    /// `a to b`: the lognormal whose 5% and 95% quantiles are `a` and `b`.
-    pub fn estimate(a: f64, b: f64) -> OpResult<Family> {
-        finite(&[a, b], "`to`")?;
-        if a <= 0.0 || b <= 0.0 {
+    /// `estimate90(lo, hi)` and `estimate(lo, hi, level)`: the lognormal whose
+    /// central interval at the level whose normal quantile is `z` runs from
+    /// `lo` to `hi`. `name` is the built-in, for its errors.
+    pub fn estimate(lo: f64, hi: f64, z: f64, name: &str) -> OpResult<Family> {
+        finite(&[lo, hi], &format!("`{name}`"))?;
+        if lo <= 0.0 || hi <= 0.0 {
+            let normal = if name == "estimate90" {
+                "normal_estimate90(lo, hi)"
+            } else {
+                "normal_estimate(lo, hi, level)"
+            };
             return Err(
-                OpError::fault(Fault::DomainError, "`a to b` needs two positive numbers")
-                    .help("for a quantity that can be zero or negative, use `normal_range(lo, hi)`"),
+                OpError::fault(Fault::DomainError, format!("`{name}` needs two positive numbers"))
+                    .help(format!("for a quantity that can be zero or negative, use `{normal}`")),
             );
         }
-        check(a < b, || "`a to b` needs a below b".into())?;
-        let (la, lb) = (libm::log(a), libm::log(b));
-        Family::lognormal((la + lb) / 2.0, (lb - la) / (2.0 * Z95))
+        check(lo < hi, || format!("`{name}` needs its lower end below its upper end"))?;
+        let (la, lb) = (libm::log(lo), libm::log(hi));
+        Family::lognormal((la + lb) / 2.0, (lb - la) / (2.0 * z))
     }
 
-    /// `normal_range(lo, hi)`: the normal whose 5% and 95% quantiles are
-    /// `lo` and `hi`.
-    pub fn normal_range(lo: f64, hi: f64) -> OpResult<Family> {
-        finite(&[lo, hi], "normal_range")?;
-        check(lo < hi, || {
-            "normal_range needs its lower end below its upper end".into()
-        })?;
+    /// `normal_estimate90(lo, hi)` and `normal_estimate(lo, hi, level)`: the
+    /// normal whose central interval at the level whose normal quantile is
+    /// `z` runs from `lo` to `hi`.
+    pub fn normal_estimate(lo: f64, hi: f64, z: f64, name: &str) -> OpResult<Family> {
+        finite(&[lo, hi], &format!("`{name}`"))?;
+        check(lo < hi, || format!("`{name}` needs its lower end below its upper end"))?;
         Family::normal(
             crate::stats::midpoint(lo, hi),
-            crate::stats::scaled_difference(hi, lo, 1.0 / (2.0 * Z95)),
+            crate::stats::scaled_difference(hi, lo, 1.0 / (2.0 * z)),
         )
     }
 
@@ -1118,14 +1141,28 @@ mod tests {
 
     #[test]
     fn estimates_have_the_right_intervals() {
-        let e = Family::estimate(3.0, 7.0).unwrap();
+        let e = Family::estimate(3.0, 7.0, Z95, "estimate90").unwrap();
         close(e.quantile(0.05), 3.0, 1e-12);
         close(e.quantile(0.95), 7.0, 1e-12);
-        let r = Family::normal_range(-0.08, 0.0).unwrap();
+        let r = Family::normal_estimate(-0.08, 0.0, Z95, "normal_estimate90").unwrap();
         close(r.quantile(0.05), -0.08, 1e-12);
         close(r.cdf(0.0), 0.95, 1e-12);
-        assert!(Family::estimate(-1.0, 3.0).is_err());
-        assert!(Family::estimate(3.0, 1.0).is_err());
+        assert!(Family::estimate(-1.0, 3.0, Z95, "estimate90").is_err());
+        assert!(Family::estimate(3.0, 1.0, Z95, "estimate90").is_err());
+    }
+
+    #[test]
+    fn levels_give_central_intervals() {
+        assert_eq!(level_z(0.9, "estimate").unwrap().to_bits(), Z95.to_bits());
+        close(level_z(0.5, "estimate").unwrap(), 0.6744897501960817, 1e-14);
+        close(level_z(0.99, "estimate").unwrap(), 2.5758293035489004, 1e-13);
+        close(level_z(1.0 - 1e-12, "estimate").unwrap(), 7.1305065, 1e-6);
+        for bad in [0.0, 1.0, -0.1, 1.1, f64::NAN] {
+            assert!(level_z(bad, "estimate").is_err(), "{bad}");
+        }
+        let e = Family::estimate(5.0, 10.0, level_z(0.8, "estimate").unwrap(), "estimate").unwrap();
+        close(e.quantile(0.1), 5.0, 1e-12);
+        close(e.quantile(0.9), 10.0, 1e-12);
     }
 
     #[test]
@@ -1207,7 +1244,7 @@ mod tests {
             Family::exponential(0.7).unwrap(),
             Family::triangular(0.0, 1.0, 4.0).unwrap(),
             Family::pert(1.0, 2.0, 6.0).unwrap(),
-            Family::estimate(60.0, 150.0).unwrap(),
+            Family::estimate(60.0, 150.0, Z95, "estimate90").unwrap(),
         ];
         let mut rng = Rng::new(42);
         let n = 20_000;

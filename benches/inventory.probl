@@ -5,9 +5,9 @@
 
 @mode sample(runs: 10_000, seed: 1)
 
-let demand_rate ~ 15 to 25       # units sold per day, on average: uncertain
+let demand_rate ~ estimate90(15, 25)  # units sold per day, on average: uncertain
 var stock = 120
-var pipeline = [0, 0, 0]         # orders arriving in 1, 2 and 3 days
+var pipeline = [0, 0, 0]              # orders arriving in 1, 2 and 3 days
 var lost = 0
 var sold = 0
 for day in 1..365 {

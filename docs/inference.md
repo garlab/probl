@@ -118,7 +118,7 @@ The conjugate suites check the following; see [testing](testing.md) for commands
 
 ## 2. A general method: deferred
 
-Models that aren't conjugate still need a method whose runs aren't independent draws from the prior. They include lognormal priors, `a to b` estimates, hierarchical models and regressions. The first draft proposed lightweight Metropolis–Hastings over a run's random choices ([Wingate et al., 2011](https://proceedings.mlr.press/v15/wingate11a.html)), in an `@mode mcmc(…)`. The review found that it described a family of algorithms rather than one. Before a general method is built, its specification needs:
+Models that aren't conjugate still need a method whose runs aren't independent draws from the prior. They include lognormal priors, `estimate90` estimates, hierarchical models and regressions. The first draft proposed lightweight Metropolis–Hastings over a run's random choices ([Wingate et al., 2011](https://proceedings.mlr.press/v15/wingate11a.html)), in an `@mode mcmc(…)`. The review found that it described a family of algorithms rather than one. Before a general method is built, its specification needs:
 
 1. **A target and every term of the acceptance ratio**:
    - the unnormalized density of a run's choices and observations;

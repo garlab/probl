@@ -31,6 +31,6 @@ report [iso_week_year('2018-12-31'), iso_week('2018-12-31')]
 report datetime('2024-02-29')
 report date('2024-03-01T00:15:00+01:00')
 report uniform('2024-02-28','2024-03-01')
-report '2027-01-01' to '2027-01-11'
+report estimate90('2027-01-01', '2027-01-11')
 report now
 report date(now) == today

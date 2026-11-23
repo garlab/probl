@@ -4,9 +4,9 @@ expression: ir(&src)
 ---
 fn#0 the top level ()
   price_0 = 49    [live: price_0]
-  churn_1 ~ to(0.03, 0.07)    [live: price_0 churn_1]
+  churn_1 ~ estimate90(0.03, 0.07)    [live: price_0 churn_1]
   market_2 ~ one_of([Market.Boom: 0.2, Market.Steady: 0.6, Market.Slump: 0.2])    [live: price_0 churn_1 market_2]
-  signups_3 ~ to(60, 150)    [live: price_0 churn_1 market_2 signups_3]
+  signups_3 ~ estimate90(60, 150)    [live: price_0 churn_1 market_2 signups_3]
   customers_4 = 0    [live: price_0 churn_1 market_2 signups_3 customers_4]
   $5 = $iter_items((.. 1 18))    [live: price_0 churn_1 market_2 signups_3 customers_4 $5]
   $6 = 0    [live: price_0 churn_1 market_2 signups_3 customers_4 $5 $6]
@@ -24,13 +24,13 @@ fn#0 the top level ()
     market_2 = $10    [live: price_0 churn_1 market_2 signups_3 customers_4 $5 $6]
     $12 = $settled(market_2)    [live: price_0 churn_1 market_2 signups_3 customers_4 $5 $6 $12]
     if (== $12 Market.Boom) {
-      $11 = to(0.08, 0.2)    [live: price_0 churn_1 market_2 signups_3 customers_4 $5 $6 $11]
+      $11 = estimate90(0.08, 0.2)    [live: price_0 churn_1 market_2 signups_3 customers_4 $5 $6 $11]
     } else {
       if (== $12 Market.Steady) {
-        $11 = to(0.01, 0.06)    [live: price_0 churn_1 market_2 signups_3 customers_4 $5 $6 $11]
+        $11 = estimate90(0.01, 0.06)    [live: price_0 churn_1 market_2 signups_3 customers_4 $5 $6 $11]
       } else {
         if (== $12 Market.Slump) {
-          $11 = normal_range((- 0.08), 0.0)    [live: price_0 churn_1 market_2 signups_3 customers_4 $5 $6 $11]
+          $11 = normal_estimate90((- 0.08), 0.0)    [live: price_0 churn_1 market_2 signups_3 customers_4 $5 $6 $11]
         } else {
           fail "no arm of this `match` matches the value of `market`"    [live: price_0 churn_1 market_2 signups_3 customers_4 $5 $6 $11]
         }

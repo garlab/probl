@@ -144,7 +144,7 @@ fn datetime_interval_queries_and_samples_keep_the_calendar_type() {
         let a='2027-01-31T09:00:00.000000001'
         let b=a+'1h'
         let flat:dist[datetime]=uniform(a,b)
-        let estimate:dist[datetime]=a to b
+        let estimate:dist[datetime]=estimate90(a, b)
         report mean(flat)==a+'30m'
         report quantile(estimate,5%)==a
         report quantile(estimate,95%)==b

@@ -4,16 +4,16 @@ expression: ir(&src)
 ---
 fn#0 the top level ()
   start_0 = '2026-09-28'    [live: start_0]
-  groundwork_1 ~ to(1, 2)    [live: start_0 groundwork_1]
-  front_end_2 ~ to(3, 5)    [live: start_0 groundwork_1 front_end_2]
-  worlds_3 ~ to(4, 7)    [live: start_0 groundwork_1 front_end_2 worlds_3]
-  discrete_4 ~ to(3, 5)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4]
-  sampling_5 ~ to(4, 6)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5]
-  inspection_6 ~ to(2, 4)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6]
-  tooling_7 ~ to(5, 8)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7]
+  groundwork_1 ~ estimate90(1, 2)    [live: start_0 groundwork_1]
+  front_end_2 ~ estimate90(3, 5)    [live: start_0 groundwork_1 front_end_2]
+  worlds_3 ~ estimate90(4, 7)    [live: start_0 groundwork_1 front_end_2 worlds_3]
+  discrete_4 ~ estimate90(3, 5)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4]
+  sampling_5 ~ estimate90(4, 6)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5]
+  inspection_6 ~ estimate90(2, 4)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6]
+  tooling_7 ~ estimate90(5, 8)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7]
   chance (value) {
     35% => {
-      $8 = to(1, 3)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 $8]
+      $8 = estimate90(1, 3)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 $8]
     }
     else => {
       $8 = 0    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 $8]
@@ -22,7 +22,7 @@ fn#0 the top level ()
   merge_redesign_9 ~ $8    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 merge_redesign_9]
   chance (value) {
     25% => {
-      $10 = to(1, 4)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 merge_redesign_9 $10]
+      $10 = estimate90(1, 4)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 merge_redesign_9 $10]
     }
     else => {
       $10 = 0    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 merge_redesign_9 $10]
@@ -31,14 +31,14 @@ fn#0 the top level ()
   slow_engine_11 ~ $10    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 merge_redesign_9 slow_engine_11]
   chance (value) {
     30% => {
-      $12 = to(1, 3)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 merge_redesign_9 slow_engine_11 $12]
+      $12 = estimate90(1, 3)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 merge_redesign_9 slow_engine_11 $12]
     }
     else => {
       $12 = 0    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 merge_redesign_9 slow_engine_11 $12]
     }
   }
   weak_sampler_13 ~ $12    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 merge_redesign_9 slow_engine_11 weak_sampler_13]
-  overhead_14 ~ to(0.1, 0.3)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 merge_redesign_9 slow_engine_11 weak_sampler_13 overhead_14]
+  overhead_14 ~ estimate90(0.1, 0.3)    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 merge_redesign_9 slow_engine_11 weak_sampler_13 overhead_14]
   holidays_15 = 2    [live: start_0 groundwork_1 front_end_2 worlds_3 discrete_4 sampling_5 inspection_6 tooling_7 merge_redesign_9 slow_engine_11 weak_sampler_13 overhead_14 holidays_15]
   v01_16 = (+ (+ (+ (+ (+ groundwork_1 front_end_2) worlds_3) discrete_4) merge_redesign_9) slow_engine_11)    [live: start_0 sampling_5 inspection_6 tooling_7 weak_sampler_13 overhead_14 holidays_15 v01_16]
   v02_17 = (+ (+ v01_16 sampling_5) weak_sampler_13)    [live: start_0 inspection_6 tooling_7 overhead_14 holidays_15 v01_16 v02_17]

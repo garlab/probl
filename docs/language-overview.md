@@ -70,7 +70,6 @@ true   false                          # facts
 { hp: 12, ac: 16 }                    # record
 1..6   0..<n                          # ranges: both ends included / end excluded
 d6   2d6   d20   3d8                  # dice: these are distributions
-5 to 10                               # an estimate: 90% sure it's between 5 and 10
 ```
 
 ### Text and sequences
@@ -159,10 +158,10 @@ report anchor                  # still 2027-01-31
 
 `day_of_year(d)` counts from January 1 = 1 through 365 or 366. `quarter(d)` returns 1–4. `iso_week(d)` gives ISO week 1–53, and `iso_week_year(d)` gives its year, which may differ from `year(d)` near New Year. These helpers accept dates and datetimes.
 
-`uniform(start, end)` on two dates gives every whole date between the endpoints equal probability, including both endpoints. `start to end` on dates expresses a symmetric normal estimate with the endpoints as its underlying 5% and 95% points, rounded to whole calendar days. Thus a rounded date can lie outside the stated 90% interval. Date estimates require `start < end`; uniform dates allow equal endpoints. These are discrete distributions in both enumeration and sampling and obey outcome/work limits. Estimates omit less than 1e-18 total tail probability and reject meaningful probability outside years 1–9999.
+`uniform(start, end)` on two dates gives every whole date between the endpoints equal probability, including both endpoints. `estimate90(start, end)` on dates expresses a symmetric normal estimate with the endpoints as its underlying 5% and 95% points, rounded to whole calendar days; `estimate(start, end, level)` puts them at another central level. The level belongs to the normal before rounding, so the rounded dates' share outside the endpoints can differ from it. Date estimates require `start < end`; uniform dates allow equal endpoints. These are discrete distributions in both enumeration and sampling and obey outcome/work limits. Estimates omit less than 1e-18 total tail probability and reject meaningful probability outside years 1–9999.
 
 ```probl
-let arrival = '2027-01-01' to '2027-01-11'
+let arrival = estimate90('2027-01-01', '2027-01-11')
 report arrival
 report P(arrival <= '2027-01-08')
 report uniform('2024-02-28', '2024-03-01') # includes February 29
@@ -187,7 +186,7 @@ Convert explicitly with `datetime(d)` to get midnight on a date, or `date(t)` to
 
 Use `add_days`, `add_hours`, `add_minutes`, `add_seconds` or `add_nanoseconds` for explicit units. The calendar and workday helpers also accept datetimes and preserve their clock fields. Values compare chronologically after normalization and work as map keys, distribution outcomes and match patterns. Quantiles and medians preserve nanosecond precision; a midpoint tie chooses the earlier nanosecond. Datetime means preserve nanosecond precision; standard deviations and variances carry duration units. Nested dates and datetimes print in single quotes; scalar reports and `str` omit the quotes.
 
-Datetime endpoints also work with `uniform(start, end)` and `start to end`: they describe continuous elapsed time, rounded to nanoseconds. `uniform` spans the endpoints; `to` puts them at the underlying normal distribution's 5% and 95% points. These differ from a discrete uniform over whole dates.
+Datetime endpoints also work with `uniform(start, end)`, `estimate90(start, end)` and `estimate(start, end, level)`: they describe continuous elapsed time, rounded to nanoseconds. `uniform` spans the endpoints; `estimate90` puts them at the underlying normal distribution's 5% and 95% points. These differ from a discrete uniform over whole dates.
 
 ### Durations and datetime statistics
 
@@ -672,13 +671,13 @@ for syntax, isolation, limits and replay settings.
 | Counts | `binomial(n, p)`, `poisson(rate)`, `geometric(p)` |
 | Cards | `var deck: bag = [card: count, …]`, or `bag(card, card, …)`, then `let c = deck.take()` draws without replacement |
 | Scalar continuous | `normal(mean, sd)`, `lognormal(mu, sigma)`, `uniform(lo, hi)`, `beta(a, b)`, `gamma(shape, scale)`, `exponential(rate)`, `triangular(lo, mode, hi)`, `pert(lo, mode, hi)` |
-| Estimates | `5 to 10`: 90% confident it's between 5 and 10, as a lognormal, so both ends must be positive (as in Squiggle). For a quantity that can be negative, say which shape you mean: `normal_range(-8%, 0%)` is a normal with that 90% interval |
+| Estimates | `estimate90(5, 10)`: 90% confident it's between 5 and 10, as a lognormal, so both ends must be positive. 10% of values fall outside. `estimate(5, 10, 80%)` states another level. For a quantity that can be negative, say which shape you mean: `normal_estimate90(-8%, 0%)` is a normal with that 90% interval, and `normal_estimate(lo, hi, level)` takes a level |
 | Joint vectors | `multivariate_normal(means, covariance)` gives a `dist[list[float]]`, drawn in sample mode |
 | From code | `simulate { … }`: the distribution of a block's result (section 7) |
 
 A list or map literal is a bag wherever a bag is declared: `var deck: bag[str] = ["A": 4, "K": 4]` holds eight cards, and `var hand: bag[int] = [1, 1, 2]` three. `deck.take()` selects an item, removes one copy from `deck` in that world, and returns the item unchanged. The deck must be declared with `var`; taking from an empty bag is an error. Each call selects anew from the remaining items. `one_of(deck)` instead constructs a distribution without changing the bag, and `~one_of(deck)` draws without removing anything. If an item is itself a probability or distribution, `deck.take()` returns that recipe; `~deck.take()` additionally draws from the returned recipe.
 
-Scalar continuous distributions can't list their outcomes, so what you can do with them depends on the mode. Drawing one (`let x ~ normal(0, 1)`) produces a float: a concrete value in sampling, or an analytic outcome in enumeration. Enumeration supports affine arithmetic on a shared draw, `abs`, `min`, `max` and `clamp` of it, threshold conditions, exact updates of a beta, gamma or normal draw by a conjugate observation (`let p ~ beta(2, 3); observe 3 from binomial(5, p)` makes `p` a beta(5, 5)), rounding supported draws into ints (`floor(x)`), retaining broad or unbounded affine draws lazily, squares, roots, exponentials, logarithms and reciprocals of it (`x * x`, `exp(x)`), events of independent draws (`x > 0 and y > 0`), sums of normal draws (`x + y`, and `let y ~ normal(mu, 1)`) with their covariance through normal observations, and numeric reports; other nonlinear and multivariate calculations require sampling. With `@integrate`, enumeration also computes observations of one draw that aren't conjugate (`observe true from bernoulli(1 - p)`, `observe 3 from poisson(rate)` for a lognormal `rate`) and means without formulas, by numerical integration to a tolerance, and the summary line says `integrated to 1e-9`. Comparing one with a number works in both modes, from its CDF: `normal(0, 1) > 1.96` is 2.50%. `mean`, `sd`, `median`, `quantile`, `cdf` and `pdf` use the formulas. A choice among options that include one, such as `chance { 35% => 1 to 3, else => 0 }`, is a mixture, and drawing from it picks an option first. Arithmetic on a continuous distribution (`normal(0, 1) * 2`) isn't supported yet: draw a value, then compute with it.
+Scalar continuous distributions can't list their outcomes, so what you can do with them depends on the mode. Drawing one (`let x ~ normal(0, 1)`) produces a float: a concrete value in sampling, or an analytic outcome in enumeration. Enumeration supports affine arithmetic on a shared draw, `abs`, `min`, `max` and `clamp` of it, threshold conditions, exact updates of a beta, gamma or normal draw by a conjugate observation (`let p ~ beta(2, 3); observe 3 from binomial(5, p)` makes `p` a beta(5, 5)), rounding supported draws into ints (`floor(x)`), retaining broad or unbounded affine draws lazily, squares, roots, exponentials, logarithms and reciprocals of it (`x * x`, `exp(x)`), events of independent draws (`x > 0 and y > 0`), sums of normal draws (`x + y`, and `let y ~ normal(mu, 1)`) with their covariance through normal observations, and numeric reports; other nonlinear and multivariate calculations require sampling. With `@integrate`, enumeration also computes observations of one draw that aren't conjugate (`observe true from bernoulli(1 - p)`, `observe 3 from poisson(rate)` for a lognormal `rate`) and means without formulas, by numerical integration to a tolerance, and the summary line says `integrated to 1e-9`. Comparing one with a number works in both modes, from its CDF: `normal(0, 1) > 1.96` is 2.50%. `mean`, `sd`, `median`, `quantile`, `cdf` and `pdf` use the formulas. A choice among options that include one, such as `chance { 35% => estimate90(1, 3), else => 0 }`, is a mixture, and drawing from it picks an option first. Arithmetic on a continuous distribution (`normal(0, 1) * 2`) isn't supported yet: draw a value, then compute with it.
 
 Collections can also be built from their elements: `list(1, 2)`, `set(1, 1, 2)` and `bag(1, 1, 2)`. A set keeps each distinct item once. Spread an existing collection with `...`: `set(...xs)` removes duplicates, `list(...deck)` repeats a bag’s items by their counts, and `[...xs, ...ys]` joins two sequences. `max(...xs)` passes the elements as arguments. Constructors keep distribution recipes as values; spreading a distribution requires drawing it first.
 
@@ -1015,7 +1014,7 @@ This is the standard semantics of probabilistic programs as functions from a sta
 | Conditioning on evidence | `observe` | not a focus | not a focus | yes, with advanced inference |
 | Continuous quantities | sampling and a restricted analytic subset | no | yes | yes |
 
-Probl borrows `a to b` estimates from Squiggle, dice notation from AnyDice and tabletop games, and `observe` from probabilistic programming languages like WebPPL. Weighted states, probabilistic branching and state merging all have prior art; Probl's bet is putting them behind ordinary imperative code, with diagnostics that say how an answer was computed. Merging keeps many game models small. A loop whose states come back is solved as a Markov chain, as PRISM does; the others are followed until the weight still playing is negligible. For exact inference at larger scale, the research language Dice (Holtzen et al., 2020) compiles programs to binary decision diagrams, which could become a later backend.
+Probl borrows 90% estimates from Squiggle's `a to b`, written `estimate90(a, b)` so they can't be mistaken for a range, dice notation from AnyDice and tabletop games, and `observe` from probabilistic programming languages like WebPPL. Weighted states, probabilistic branching and state merging all have prior art; Probl's bet is putting them behind ordinary imperative code, with diagnostics that say how an answer was computed. Merging keeps many game models small. A loop whose states come back is solved as a Markov chain, as PRISM does; the others are followed until the weight still playing is negligible. For exact inference at larger scale, the research language Dice (Holtzen et al., 2020) compiles programs to binary decision diagrams, which could become a later backend.
 
 ## 12. Examples
 
@@ -1027,7 +1026,7 @@ Probl borrows `a to b` estimates from Squiggle, dice notation from AnyDice and t
 | [`04_risk_battle.probl`](../examples/04_risk_battle.probl) | game | dice pools; merging collapses a huge tree |
 | [`05_snakes_and_ladders.probl`](../examples/05_snakes_and_ladders.probl) | game | maps, long games, independent copies of a distribution |
 | [`06_blackjack_dealer.probl`](../examples/06_blackjack_dealer.probl) | game | cards without replacement, tables with `report … by` |
-| [`07_launch_forecast.probl`](../examples/07_launch_forecast.probl) | forecasting | `a to b` estimates, regime switching, a fan chart over months |
+| [`07_launch_forecast.probl`](../examples/07_launch_forecast.probl) | forecasting | `estimate90` estimates, regime switching, a fan chart over months |
 | [`08_signup_forecast.probl`](../examples/08_signup_forecast.probl) | forecasting | `observe … from`, learning a rate, then forecasting with it |
 | [`09_roadmap.probl`](../examples/09_roadmap.probl) | forecasting | risks and dates: an illustrative forecast of the original plan, not a release schedule |
 | [`10_quantum_key.probl`](../examples/10_quantum_key.probl) | physics | a classical BB84 intercept–resend model; measurement probabilities and Bayes' rule, without complex amplitudes |
@@ -1135,7 +1134,7 @@ From loosest to tightest binding:
 | 3 | `and` | left |
 | 4 | `not` | prefix |
 | 5 | `==` `!=` `<` `<=` `>` `>=` `in` `not in` | none |
-| 6 | `..` `..<` `to` | none |
+| 6 | `..` `..<` | none |
 | 7 | `+` `-` | left |
 | 8 | `*` `/` `div` `mod` | left |
 | 9 | `-` (negation) | prefix |
@@ -1149,13 +1148,13 @@ From loosest to tightest binding:
 
 `and` `break` `catch` `chance` `continue` `div` `else` `enum` `false` `fn` `for` `if` `import` `in` `let` `loop` `match` `mod` `not` `observe` `or` `repeat` `report` `return` `score` `simulate` `true` `try` `type` `typeof` `var` `while` `with`
 
-`as`, `by`, `export`, `from` and `to` are keywords only where the grammar uses them, so they remain usable as variable names. Explicit test sources also use contextual `test` and `expect`.
+`as`, `by`, `export` and `from` are keywords only where the grammar uses them, so they remain usable as variable names. Explicit test sources also use contextual `test` and `expect`.
 
 ## Appendix D: Standard library (initial)
 
 | Area | Functions |
 |---|---|
-| Distributions | `bernoulli` `one_of` `binomial` `poisson` `geometric` `normal` `lognormal` `normal_range` `uniform` `beta` `gamma` `exponential` `triangular` `pert` `mixture`\* `roll` |
+| Distributions | `bernoulli` `one_of` `binomial` `poisson` `geometric` `normal` `lognormal` `estimate90` `estimate` `normal_estimate90` `normal_estimate` `uniform` `beta` `gamma` `exponential` `triangular` `pert` `mixture`\* `roll` |
 | Distribution helpers | `take` `truncate(d, lo, hi)`\* `bins(d, n)`\* |
 | Queries | `P` `mean` `sd` `variance` `median` `median_low` `median_high` `quantile` `support` `cdf` `pmf` `pdf` |
 | Probability | `odds(p)` `logit(p)` `inv_logit(x)` |

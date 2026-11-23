@@ -38,6 +38,7 @@ The [examples directory](../examples) contains runnable models with expected out
 - [Collection values](design/collection-values.md): how lists, maps and bags are stored, copied, compared and sorted, with measurements; proposes changing them in place instead of copying them on every `push` or `insert`.
 - [Portals and external effects](design/portals-and-effects.md): a deferred proposal for an implicit prologue, read-only joint population views and midway host interaction; better reporting comes first.
 - [Symbolic inference](design/symbolic-inference.md): assessment of the Dice paper and an evaluation plan; stage 1 is built as an experimental backend, off by default.
+- [Estimates](design/estimates.md): `estimate90(lo, hi)` and `estimate(lo, hi, level)` instead of `a to b`, so an estimate can't be read as a range, with its level shown where it's written.
 - [Complex values and quantum simulation](design/quantum-and-complex.md): the implemented scalar foundation and an unimplemented quantum-engine proposal.
 - [Original project audit](design/project-audit.md): historical findings against a specific revision, with a [resolution map](architecture.md#original-audit-resolution-map). It is not a list of current vulnerabilities.
 
