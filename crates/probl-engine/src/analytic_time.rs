@@ -335,19 +335,6 @@ impl Parts {
         crate::stats::sum(self.parts.iter().map(|(o, m, w)| w * m.cdf((at - o) as f64))) / self.total()
     }
 
-    /// The weight at the lattice point `at`.
-    fn mass(&self, at: i128) -> f64 {
-        crate::stats::sum(
-            self.parts
-                .iter()
-                .map(|(o, m, w)| w * (m.cdf((at - o) as f64) - m.cdf((at - 1 - o) as f64))),
-        )
-    }
-
-    fn tolerance(&self) -> f64 {
-        8.0 * f64::EPSILON * self.parts.len() as f64
-    }
-
     fn limits(&self) -> (i128, i128) {
         let (lo, hi) = (crate::dates::MIN as i128, crate::dates::MAX as i128);
         match self.kind {
@@ -379,12 +366,12 @@ impl Parts {
 
     /// The first lattice point whose CDF reaches `q`, or passes it when
     /// `strict`, for 0 < q < 1. A mixture's quantile lies among its parts',
-    /// which bracket a search that checks the exact CDF.
+    /// which bracket a search that checks the CDF. The comparison is exact,
+    /// as for listed outcomes: a point below the level never answers.
     fn first(&self, q: f64, strict: bool) -> OpResult<i128> {
-        let tolerance = self.tolerance();
         let reached = |t: i128| {
             let p = self.cdf(t);
-            if strict { p > q + tolerance } else { p >= q - tolerance }
+            if strict { p > q } else { p >= q }
         };
         let (min, max) = self.limits();
         let (mut lo, mut hi) = (max, min);
@@ -447,11 +434,33 @@ impl Parts {
         end.copied().ok_or_else(|| self.out_of_range())
     }
 
+    /// The mean, rounded to a lattice point, ties earlier: the parts'
+    /// origins add up exactly, and their means in their own coordinates,
+    /// which are small for narrow parts, add to the fraction.
+    fn mean(&self) -> OpResult<i128> {
+        let mut origins = probl_number::moments::IntegerMoments::default();
+        let mut rest = crate::stats::Sum::default();
+        for (o, m, w) in &self.parts {
+            if !origins.push(*o, *w) {
+                return Err(self.out_of_range());
+            }
+            rest.add(w * m.mean());
+        }
+        let (whole, fraction) = origins.split_mean().ok_or_else(|| self.out_of_range())?;
+        let extra = fraction + rest.value() / self.total();
+        if !extra.is_finite() {
+            return Err(self.out_of_range());
+        }
+        let below = extra.floor();
+        let step = if extra - below > 0.5 { below + 1.0 } else { below };
+        Ok(whole.saturating_add(step as i128))
+    }
+
     /// The median's bounds: apart when the CDF is exactly 1/2 between
     /// outcomes, as for one law.
     fn median_bounds(&self) -> OpResult<(i128, i128)> {
         let lo = self.first(0.5, false)?;
-        let hi = if (self.cdf(lo) - 0.5).abs() <= self.tolerance() {
+        let hi = if self.cdf(lo) == 0.5 {
             self.first(0.5, true)?
         } else {
             lo
@@ -493,32 +502,73 @@ fn law_outcomes(v: &Value) -> Option<(Vec<(Value, f64)>, f64)> {
     }
 }
 
-/// What observing the plain datetime or date `v` from a distribution of
+/// The weight at the plain value `v` of a distribution's outcomes: a datetime
+/// or date law's, from its own origin, as rounded to whole nanoseconds or days,
+/// and any other outcome's when it's equal to `v`, so a choice between a law
+/// and "cancelled" weighs both. `None` unless the outcomes include such a
+/// law and no other draw.
+fn weight_at(outcomes: &[(Value, f64)], v: &Value) -> Option<f64> {
+    if analytic::contains(v) {
+        return None;
+    }
+    let mut law = false;
+    let mut seen = crate::stats::Sum::default();
+    for (x, w) in outcomes {
+        match x {
+            Value::Analytic(a) => {
+                let k = a.time.filter(|k| !matches!(k, Kind::Duration(_)))?;
+                law = true;
+                if let (Some(at), Some(kv)) = (lattice_point(v), kind(v))
+                    && kv.name() == k.name()
+                {
+                    let part = match coordinate(x, k.origin(), &mut Budget::unlimited()).ok()? {
+                        Value::Analytic(a) => Part::Analytic((*a).clone()),
+                        _ => return None,
+                    };
+                    let one = Mixture {
+                        parts: vec![(part, 1.0)],
+                    };
+                    seen.add(w * mass(&one, at - k.origin()));
+                }
+            }
+            x if analytic::contains(x) => return None,
+            x => {
+                if ops::equals(x, v) {
+                    seen.add(*w);
+                }
+            }
+        }
+    }
+    law.then(|| seen.value().max(0.0))
+}
+
+/// One part's probability at the lattice point `offset` from its origin.
+fn mass(m: &Mixture, offset: i128) -> f64 {
+    m.cdf(offset as f64) - m.cdf((offset - 1) as f64)
+}
+
+/// What observing the plain value `v` from a distribution that includes
 /// datetime laws weighs: rounded to whole nanoseconds or days, each outcome
 /// has a probability. The weight of `v`, the unresolved weight, and the
 /// weight of the other outcomes; `None` when `d` holds no such laws.
 pub(crate) fn observed(d: &Value, v: &Value) -> Option<(f64, f64, f64)> {
-    if analytic::contains(v) {
-        return None;
-    }
     let (outcomes, missing) = law_outcomes(d)?;
-    let parts = Parts::new(&outcomes)?;
-    if matches!(parts.kind, Kind::Duration(_)) {
-        return None;
-    }
-    let seen = match (kind(v), lattice_point(v)) {
-        (Some(k), Some(at)) if k.name() == parts.kind.name() => parts.mass(at).max(0.0),
-        _ => 0.0,
-    };
-    Some((seen, missing, (parts.total() - seen).max(0.0)))
+    let seen = weight_at(&outcomes, v)?;
+    let total = crate::stats::sum(outcomes.iter().map(|(_, w)| *w));
+    Some((seen, missing, (total - seen).max(0.0)))
 }
+
 pub fn moments(outcomes: &[(Value, f64)]) -> Option<crate::time_stats::Moments> {
     let (k, m) = mixture(outcomes)?;
     if matches!(k, Kind::Date(_)) {
         return None;
     }
     let squared = k == Kind::Duration(true);
-    let mean = k.value(m.mean()).ok()?;
+    // From the parts' own origins when they differ, to the nanosecond.
+    let mean = match Parts::new(outcomes).filter(Parts::on_lattice) {
+        Some(parts) => parts.value(parts.mean().ok()?).ok()?,
+        None => k.value(m.mean()).ok()?,
+    };
     let sd = m.sd();
     Some(crate::time_stats::Moments {
         mean,
@@ -536,6 +586,12 @@ pub fn moments(outcomes: &[(Value, f64)]) -> Option<crate::time_stats::Moments> 
 pub(crate) fn query(b: probl_sema::Builtin, args: &[Value]) -> Option<OpResult<Value>> {
     use probl_sema::Builtin as B;
     let (outcomes, _) = law_outcomes(&args[0])?;
+    if b == B::Pmf && mixture(&outcomes).is_none() {
+        // Laws beside other outcomes, like "cancelled": each weighs `v`.
+        let seen = weight_at(&outcomes, &args[1])?;
+        let total = crate::stats::sum(outcomes.iter().map(|(_, w)| *w));
+        return Some(ops::computed_prob(seen / total, "pmf"));
+    }
     let (kind, m) = mixture(&outcomes)?;
     let parts = Parts::new(&outcomes)?;
     let lattice = parts.on_lattice();
@@ -544,6 +600,7 @@ pub(crate) fn query(b: probl_sema::Builtin, args: &[Value]) -> Option<OpResult<V
             B::Sd | B::Variance if matches!(kind, Kind::Date(_)) => {
                 return Err(OpError::new("dates do not support spread statistics"));
             }
+            B::Mean if lattice => parts.value(parts.mean()?)?,
             B::Mean => kind.value(m.mean())?,
             B::Sd => duration::from_number(Value::Float(m.sd()), kind == Kind::Duration(true))?,
             B::Variance if kind != Kind::Duration(true) => duration::from_number(Value::Float(m.variance()), true)?,
@@ -573,7 +630,7 @@ pub(crate) fn query(b: probl_sema::Builtin, args: &[Value]) -> Option<OpResult<V
                     // Each part from its own origin, where the query's offset
                     // is exact near it.
                     (Some(at), B::Cdf) => parts.cdf(at),
-                    (Some(at), _) => parts.mass(at) / parts.total(),
+                    (Some(_), _) => weight_at(&outcomes, &args[1]).ok_or_else(bad)? / parts.total(),
                     (None, B::Cdf) => {
                         let at = coordinate(&args[1], 0, &mut Budget::unlimited())?
                             .as_f64()
@@ -705,7 +762,12 @@ pub(crate) fn project(b: probl_sema::Builtin, a: &Analytic, budget: &mut Budget)
 /// drawn. The exact epoch is never folded into a binary64 timestamp.
 /// Uniform when `z` is `None`; otherwise a normal estimate whose central
 /// interval, at the level with normal quantile `z`, runs from `lo` to `hi`.
-pub(crate) fn distribution(lo: DateTime, hi: DateTime, z: Option<f64>, budget: &mut Budget) -> OpResult<Value> {
+pub(crate) fn distribution(
+    lo: DateTime,
+    hi: DateTime,
+    z: Option<crate::continuous::Level>,
+    budget: &mut Budget,
+) -> OpResult<Value> {
     use crate::{continuous::Family, dist::Dist};
     let width = hi.total_nanos() - lo.total_nanos();
     if width == 0 && z.is_none() {

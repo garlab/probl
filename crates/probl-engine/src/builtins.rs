@@ -1,7 +1,7 @@
 //! Built-in functions that don't need the interpreter.
 
 use crate::complex::Complex;
-use crate::continuous::{Family, Mixture, Part};
+use crate::continuous::{Family, Level, Mixture, Part};
 use crate::dates;
 use crate::dist::{Budget, Counts, Dist, Law};
 use crate::error::{Fault, OpError, OpResult};
@@ -494,13 +494,13 @@ fn call_plain_inner(b: Builtin, args: &[Value], budget: &mut Budget) -> OpResult
         )),
         B::Estimate90 | B::Estimate => {
             let (lo, hi) = (number(a(0), b.name())?, number(a(1), b.name())?);
-            let z = estimate_z(b, args)?.expect("an estimate has a level");
-            continuous(Family::estimate(lo, hi, z, b.name()))
+            let level = estimate_z(b, args)?.expect("an estimate has a level");
+            continuous(Family::estimate(lo, hi, level, b.name()))
         }
         B::NormalEstimate90 | B::NormalEstimate => {
             let (lo, hi) = (number(a(0), b.name())?, number(a(1), b.name())?);
-            let z = estimate_z(b, args)?.expect("an estimate has a level");
-            continuous(Family::normal_estimate(lo, hi, z, b.name()))
+            let level = estimate_z(b, args)?.expect("an estimate has a level");
+            continuous(Family::normal_estimate(lo, hi, level, b.name()))
         }
         B::Mixture | B::Truncate | B::Bins => {
             Err(OpError::unsupported(format!("`{}` isn't implemented yet", b.name())))
@@ -1509,22 +1509,24 @@ pub fn mix_datetime_laws(b: Builtin, v: Value, budget: &mut Budget) -> OpResult<
     }
 }
 
-/// The normal quantile of an estimate's level, or `None` for `uniform`.
-fn estimate_z(b: Builtin, args: &[Value]) -> OpResult<Option<f64>> {
-    use crate::continuous::{Z95, level_z};
+/// An estimate's level, or `None` for `uniform`.
+fn estimate_z(b: Builtin, args: &[Value]) -> OpResult<Option<Level>> {
     match b {
-        Builtin::Estimate90 | Builtin::NormalEstimate90 => Ok(Some(Z95)),
-        Builtin::Estimate | Builtin::NormalEstimate => {
-            let level = ops::to_prob(&args[2])?;
-            level_z(level, b.name()).map(Some)
-        }
+        Builtin::Estimate90 | Builtin::NormalEstimate90 => Ok(Some(Level::NINETY)),
+        Builtin::Estimate | Builtin::NormalEstimate => Level::new(ops::to_prob(&args[2])?, b.name()).map(Some),
         _ => Ok(None),
     }
 }
 
 /// `uniform` over whole dates, or, with the normal quantile of an estimate's
 /// level, a normal timing estimate rounded to days.
-fn date_distribution(b: Builtin, a: &Value, z: &Value, normal_z: Option<f64>, budget: &mut Budget) -> OpResult<Value> {
+fn date_distribution(
+    b: Builtin,
+    a: &Value,
+    z: &Value,
+    normal_z: Option<Level>,
+    budget: &mut Budget,
+) -> OpResult<Value> {
     let (a, z) = (date_value(a, b.name())?, date_value(z, b.name())?);
     if a > z || (normal_z.is_some() && a == z) {
         return Err(OpError::fault(

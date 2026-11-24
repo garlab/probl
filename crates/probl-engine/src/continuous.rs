@@ -44,6 +44,39 @@ pub fn level_z(level: f64, name: &str) -> OpResult<f64> {
     Ok(z)
 }
 
+/// An estimate's level: the central probability between its ends, and the
+/// standard normal quantile z that puts it between −z and z.
+#[derive(Clone, Copy, Debug)]
+pub struct Level {
+    pub level: f64,
+    pub z: f64,
+}
+
+impl Level {
+    pub const NINETY: Level = Level { level: 0.9, z: Z95 };
+
+    pub fn new(level: f64, name: &str) -> OpResult<Level> {
+        Ok(Level {
+            level,
+            z: level_z(level, name)?,
+        })
+    }
+
+    /// Below it, z is so small that it loses precision, as a subnormal at
+    /// the smallest levels; z ≈ level × √(π/2) there, to 1e-200.
+    const TINY: f64 = 1e-100;
+
+    /// A spread of `width / 2z`, for an interval `width` wide. At the
+    /// smallest levels, from `width / level`, which keeps its precision.
+    fn spread(self, width: f64) -> f64 {
+        if self.level < Self::TINY {
+            width / self.level / (2.0 * PI).sqrt()
+        } else {
+            width / (2.0 * self.z)
+        }
+    }
+}
+
 /// A continuous distribution.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Family {
@@ -201,7 +234,7 @@ impl Family {
     /// `estimate90(lo, hi)` and `estimate(lo, hi, level)`: the lognormal whose
     /// central interval at the level whose normal quantile is `z` runs from
     /// `lo` to `hi`. `name` is the built-in, for its errors.
-    pub fn estimate(lo: f64, hi: f64, z: f64, name: &str) -> OpResult<Family> {
+    pub fn estimate(lo: f64, hi: f64, level: Level, name: &str) -> OpResult<Family> {
         finite(&[lo, hi], &format!("`{name}`"))?;
         if lo <= 0.0 || hi <= 0.0 {
             let normal = if name == "estimate90" {
@@ -216,34 +249,24 @@ impl Family {
         }
         check(lo < hi, || format!("`{name}` needs its lower end below its upper end"))?;
         let (la, lb) = (libm::log(lo), libm::log(hi));
-        Family::lognormal((la + lb) / 2.0, (lb - la) / (2.0 * z))
+        Family::lognormal((la + lb) / 2.0, level.spread(lb - la))
     }
 
     /// `normal_estimate90(lo, hi)` and `normal_estimate(lo, hi, level)`: the
-    /// normal whose central interval at the level whose normal quantile is
-    /// `z` runs from `lo` to `hi`.
-    pub fn normal_estimate(lo: f64, hi: f64, z: f64, name: &str) -> OpResult<Family> {
+    /// normal whose central interval at `level` runs from `lo` to `hi`.
+    pub fn normal_estimate(lo: f64, hi: f64, level: Level, name: &str) -> OpResult<Family> {
         finite(&[lo, hi], &format!("`{name}`"))?;
         check(lo < hi, || format!("`{name}` needs its lower end below its upper end"))?;
-        // For a subnormal z, from a tiny level, 1 / 2z overflows: divide the
-        // width by z, then halve it, unless that overflows and halving first
-        // doesn't. Halving a subnormal width first could round it to 0.
-        let factor = 1.0 / (2.0 * z);
-        let sd = if factor.is_finite() {
-            crate::stats::scaled_difference(hi, lo, factor)
-        } else {
+        let sd = if level.level < Level::TINY {
+            // The width may overflow where its halves don't.
             let width = hi - lo;
-            let (width, halved) = if width.is_finite() {
-                (width, false)
+            if width.is_finite() {
+                level.spread(width)
             } else {
-                (hi / 2.0 - lo / 2.0, true)
-            };
-            let spread = width / z;
-            match (halved, spread.is_finite()) {
-                (true, _) => spread,
-                (false, true) => spread / 2.0,
-                (false, false) => width / 2.0 / z,
+                2.0 * level.spread(hi / 2.0 - lo / 2.0)
             }
+        } else {
+            crate::stats::scaled_difference(hi, lo, 1.0 / (2.0 * level.z))
         };
         Family::normal(crate::stats::midpoint(lo, hi), sd)
     }
@@ -1173,14 +1196,14 @@ mod tests {
 
     #[test]
     fn estimates_have_the_right_intervals() {
-        let e = Family::estimate(3.0, 7.0, Z95, "estimate90").unwrap();
+        let e = Family::estimate(3.0, 7.0, Level::NINETY, "estimate90").unwrap();
         close(e.quantile(0.05), 3.0, 1e-12);
         close(e.quantile(0.95), 7.0, 1e-12);
-        let r = Family::normal_estimate(-0.08, 0.0, Z95, "normal_estimate90").unwrap();
+        let r = Family::normal_estimate(-0.08, 0.0, Level::NINETY, "normal_estimate90").unwrap();
         close(r.quantile(0.05), -0.08, 1e-12);
         close(r.cdf(0.0), 0.95, 1e-12);
-        assert!(Family::estimate(-1.0, 3.0, Z95, "estimate90").is_err());
-        assert!(Family::estimate(3.0, 1.0, Z95, "estimate90").is_err());
+        assert!(Family::estimate(-1.0, 3.0, Level::NINETY, "estimate90").is_err());
+        assert!(Family::estimate(3.0, 1.0, Level::NINETY, "estimate90").is_err());
     }
 
     #[test]
@@ -1202,7 +1225,7 @@ mod tests {
         for bad in [0.0, 1.0, -0.1, 1.1, f64::NAN] {
             assert!(level_z(bad, "estimate").is_err(), "{bad}");
         }
-        let e = Family::estimate(5.0, 10.0, level_z(0.8, "estimate").unwrap(), "estimate").unwrap();
+        let e = Family::estimate(5.0, 10.0, Level::new(0.8, "estimate").unwrap(), "estimate").unwrap();
         close(e.quantile(0.1), 5.0, 1e-12);
         close(e.quantile(0.9), 10.0, 1e-12);
     }
@@ -1286,7 +1309,7 @@ mod tests {
             Family::exponential(0.7).unwrap(),
             Family::triangular(0.0, 1.0, 4.0).unwrap(),
             Family::pert(1.0, 2.0, 6.0).unwrap(),
-            Family::estimate(60.0, 150.0, Z95, "estimate90").unwrap(),
+            Family::estimate(60.0, 150.0, Level::NINETY, "estimate90").unwrap(),
         ];
         let mut rng = Rng::new(42);
         let n = 20_000;

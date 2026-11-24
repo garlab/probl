@@ -60,6 +60,11 @@ impl Names<'_> {
             } else if outcomes && matches!(value, Value::MultivariateNormal(_)) {
                 self.step(depth)?;
                 Description::Container("list", vec![Description::Atom("float".into())])
+            } else if outcomes && let Value::Joint(law) = value {
+                // A choice that includes a law, like a datetime `uniform`,
+                // draws from the law when it chooses it.
+                let values: Box<dyn Iterator<Item = &Value>> = Box::new(law.outcomes.iter().map(|(v, _)| v));
+                self.common(values, depth + 1, true)?
             } else {
                 self.describe(value, depth)?
             };

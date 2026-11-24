@@ -141,6 +141,11 @@ fn estimates_put_their_ends_at_the_level() {
             (2.0 / std::f64::consts::PI).sqrt(),
         );
     }
+    // The smallest level, whose z is a subnormal far from its exact value.
+    close(
+        value("report sd(normal_estimate(-5e-324, 5e-324, 5e-324))"),
+        (2.0 / std::f64::consts::PI).sqrt(),
+    );
     // The smallest width: dividing by z before halving keeps it.
     let sd = value("report sd(normal_estimate(0, 5e-324, 1e-310))");
     let expected = 5e-324 / (2.0 * 1e-310 * (std::f64::consts::PI / 2.0).sqrt());
@@ -274,6 +279,63 @@ let last = add_nanoseconds(b, 1)
         assert_eq!(shown("median_low(d)"), "2027-01-01T00:00:00.000000001");
         assert_eq!(shown("median_high(d)"), "2027-08-01T00:00:00.000000001");
         assert_eq!(shown("median(d)"), "2027-04-17T00:00:00.000000001");
+        // A quantile is an outcome whose cumulative probability reaches the
+        // level: never one below it, however close the level is.
+        assert_eq!(shown("quantile(d, 1e-16)"), "2027-01-01T00:00:00");
+        assert_eq!(
+            shown("quantile(d, 0.5000000000000001)"),
+            "2027-08-01T00:00:00.000000001"
+        );
+        assert_eq!(shown("quantile(d, 0.75)"), "2027-08-01T00:00:00.000000001");
+        assert_eq!(
+            shown("quantile(d, 0.7500000000000001)"),
+            "2027-08-01T00:00:00.000000002"
+        );
+        // The mean of the four outcomes, exactly, as listing them gives it.
+        assert_eq!(shown("mean(d)"), "2027-04-17T00:00:00.000000001");
+        assert_eq!(
+            shown("mean(one_of([a, add_nanoseconds(a, 1), b, last]))"),
+            shown("mean(d)")
+        );
+    }
+}
+
+/// A choice between datetime laws is a distribution of datetimes: a draw
+/// gives one, and the choice has the declared type that says so.
+#[test]
+fn a_choice_of_datetime_laws_is_a_distribution_of_datetimes() {
+    let choice = "one_of([uniform(a, add_nanoseconds(a, 1)), uniform(a, add_nanoseconds(a, 5))])";
+    let src = format!(
+        "let a = '2027-01-01T00:00:00'
+let d: dist[datetime] = {choice}
+let x ~ d
+report typeof d == \"dist[datetime]\" and typeof x == \"datetime\""
+    );
+    close(chance(&src), 1.0);
+    let e = error(&format!(
+        "let a = '2027-01-01T00:00:00'\nlet d: dist[int] = {choice}\nreport 1"
+    ));
+    assert!(e.contains("but it's a dist[datetime]"), "{e}");
+}
+
+/// Equality and observation weigh each outcome: a datetime law by its
+/// rounded probability, and another outcome, like "cancelled", by equality.
+#[test]
+fn datetime_laws_beside_other_outcomes_weigh_what_they_can_be() {
+    let model = "let a = '2027-01-01T00:00:00'
+let d = one_of([uniform(a, add_nanoseconds(a, 1)), \"cancelled\"])
+";
+    let value = |q: &str| distribution(&format!("{model}report {q}"))[0].0.as_f64().unwrap();
+    close(value("pmf(d, a)"), 0.25);
+    close(value("pmf(d, a)"), value("P(d == a)"));
+    close(value("pmf(d, \"cancelled\")"), 0.5);
+    for (observed, evidence) in [("a", 0.25), ("\"cancelled\"", 0.5), ("add_nanoseconds(a, 2)", 0.0)] {
+        let src = format!("{model}observe {observed} from d\nreport true");
+        if evidence > 0.0 {
+            close(outcome(&src).evidence.expect("observed").to_f64(), evidence);
+        } else {
+            assert!(error(&src).contains("impossible"), "{observed}");
+        }
     }
 }
 

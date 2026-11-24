@@ -3734,6 +3734,8 @@ impl<'p> Engine<'p> {
             (TypeSpec::Dist(t), Value::Dist(d) | Value::Joint(d)) => d.outcomes.iter().all(|(x, _)| match x {
                 Value::Continuous(_) => t.includes(&TypeSpec::Float),
                 Value::MultivariateNormal(_) => vector_outcome_type(t),
+                // A chosen law is drawn from: its outcomes are the choice's.
+                Value::Joint(_) => self.conforms(x, ty),
                 _ => self.conforms(x, t),
             }),
             (TypeSpec::Dist(t), Value::Continuous(_)) => t.includes(&TypeSpec::Float),

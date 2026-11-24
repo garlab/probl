@@ -89,6 +89,24 @@ impl IntegerMoments {
         true
     }
 
+    /// The mean as the integer below it and the fraction above that, in
+    /// [0, 1), for a caller that adds more before rounding.
+    pub fn split_mean(&self) -> Option<(i128, f64)> {
+        if self.weight.is_zero() {
+            return None;
+        }
+        let mut whole = &self.first / &self.weight;
+        let mut remainder = &self.first % &self.weight;
+        if remainder.is_negative() {
+            whole -= 1;
+            remainder += &self.weight;
+        }
+        Some((
+            whole.to_i128()?,
+            BigRational::new_raw(remainder, self.weight.clone()).to_f64()?,
+        ))
+    }
+
     /// Nearest integer coordinate, choosing the lower one at an exact half tie.
     pub fn rounded_mean(&self) -> Option<i128> {
         if self.weight.is_zero() {
@@ -133,6 +151,20 @@ impl IntegerMoments {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_means_keep_the_fraction_far_from_zero() {
+        let mut m = IntegerMoments::default();
+        let far = 18_316_800_000_000_001i128;
+        for (value, weight) in [(0, 0.5), (far, 0.5)] {
+            assert!(m.push(value, weight));
+        }
+        assert_eq!(m.split_mean(), Some((far / 2, 0.5)));
+        let mut negative = IntegerMoments::default();
+        assert!(negative.push(-3, 1.0) && negative.push(0, 1.0));
+        assert_eq!(negative.split_mean(), Some((-2, 0.5)));
+        assert_eq!(IntegerMoments::default().split_mean(), None);
+    }
 
     #[test]
     fn means_and_variances_ignore_origin_order_and_weight_scale() {
