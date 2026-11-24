@@ -141,6 +141,10 @@ fn estimates_put_their_ends_at_the_level() {
             (2.0 / std::f64::consts::PI).sqrt(),
         );
     }
+    // The smallest width: dividing by z before halving keeps it.
+    let sd = value("report sd(normal_estimate(0, 5e-324, 1e-310))");
+    let expected = 5e-324 / (2.0 * 1e-310 * (std::f64::consts::PI / 2.0).sqrt());
+    assert!((sd / expected - 1.0).abs() < 1e-6, "{sd} against {expected}");
 }
 
 #[test]
@@ -230,13 +234,16 @@ report y + 1 > 1"
 }
 
 /// A mixture's outcomes months apart: each is queried in its own coordinates,
-/// to the nanosecond, as `P` compares them.
+/// to the nanosecond, as `P` compares them, whether a `simulate` result
+/// holds them or a `one_of` chooses between laws. Rounded to nanoseconds,
+/// the outcomes are a, a + 1ns, b and b + 1ns, a quarter each.
 #[test]
 fn datetime_mixture_queries_keep_nanoseconds() {
-    let model = "let a = '2027-01-01T00:00:00'
+    let setup = "let a = '2027-01-01T00:00:00'
 let b = '2027-08-01T00:00:00.000000001'
 let last = add_nanoseconds(b, 1)
-let d = simulate {
+";
+    let held = "let d = simulate {
   if chance { 50% => true, else => false } {
     let t ~ uniform(a, add_nanoseconds(a, 1))
     t
@@ -246,14 +253,64 @@ let d = simulate {
   }
 }
 ";
-    let value = |q: &str| distribution(&format!("{model}report {q}"))[0].0.as_f64().unwrap();
-    close(value("cdf(d, last)"), 1.0);
-    close(value("cdf(d, b)"), 0.75);
-    close(value("pmf(d, b)"), 0.25);
-    close(value("cdf(d, add_nanoseconds(b, -1))"), 0.5);
-    for at in ["last", "b", "add_nanoseconds(b, -1)"] {
-        close(value(&format!("cdf(d, {at})")), value(&format!("P(d <= {at})")));
+    let chosen = "let d = one_of([uniform(a, add_nanoseconds(a, 1)), uniform(b, last)])\n";
+    for model in [held, chosen] {
+        let report = |q: &str| distribution(&format!("{setup}{model}report {q}"))[0].0.clone();
+        let value = |q: &str| report(q).as_f64().unwrap();
+        let shown = |q: &str| report(q).to_string();
+        close(value("cdf(d, last)"), 1.0);
+        close(value("cdf(d, b)"), 0.75);
+        close(value("pmf(d, b)"), 0.25);
+        close(value("cdf(d, add_nanoseconds(b, -1))"), 0.5);
+        for at in ["last", "b", "add_nanoseconds(b, -1)", "a"] {
+            close(value(&format!("cdf(d, {at})")), value(&format!("P(d <= {at})")));
+            close(value(&format!("pmf(d, {at})")), value(&format!("P(d == {at})")));
+        }
+        assert_eq!(shown("quantile(d, 0%)"), "2027-01-01T00:00:00");
+        assert_eq!(shown("quantile(d, 10%)"), "2027-01-01T00:00:00");
+        assert_eq!(shown("quantile(d, 50%)"), "2027-01-01T00:00:00.000000001");
+        assert_eq!(shown("quantile(d, 90%)"), "2027-08-01T00:00:00.000000002");
+        assert_eq!(shown("quantile(d, 100%)"), "2027-08-01T00:00:00.000000002");
+        assert_eq!(shown("median_low(d)"), "2027-01-01T00:00:00.000000001");
+        assert_eq!(shown("median_high(d)"), "2027-08-01T00:00:00.000000001");
+        assert_eq!(shown("median(d)"), "2027-04-17T00:00:00.000000001");
     }
+}
+
+/// Datetime laws round to whole nanoseconds, so observing a datetime they
+/// can take weighs its probability, as drawing it and observing equality
+/// does, in both modes.
+#[test]
+fn observing_a_datetime_from_a_law_weighs_its_probability() {
+    let setup = "let a = '2027-01-01T09:00:00'
+let b = add_nanoseconds(a, 1)
+";
+    for law in [
+        "estimate(a, b, one_of([50%, 90%]))",
+        "estimate90(a, b)",
+        "uniform(one_of([a, b]), b)",
+    ] {
+        let pmf = distribution(&format!("{setup}report pmf({law}, b)"))[0]
+            .0
+            .as_f64()
+            .unwrap();
+        let drawn = chance(&format!("{setup}let x ~ {law}\nreport x == b"));
+        close(pmf, drawn);
+        for mode in ["", "@mode sample(runs: 500, seed: 3)\n"] {
+            let out = outcome(&format!("{mode}{setup}observe b from {law}\nreport true"));
+            let evidence = out.evidence.expect("observed").to_f64();
+            assert!((evidence - pmf).abs() < 1e-9, "{mode}{law}: {evidence} against {pmf}");
+        }
+    }
+    // A zero-width `uniform` gives its datetime, which joins the laws.
+    let zero = distribution(&format!("{setup}report pmf(uniform(one_of([a, b]), b), b)"));
+    close(zero[0].0.as_f64().unwrap(), 0.75);
+    // A choice's laws weigh their outcomes: a with half of half.
+    let choice = "let a = '2027-01-01T09:00:00'
+let d = one_of([uniform(a, add_nanoseconds(a, 1)), '2027-01-01T10:00:00'])
+observe a from d
+report true";
+    close(outcome(choice).evidence.expect("observed").to_f64(), 0.25);
 }
 
 /// A random level gives one distribution of datetimes, a mixture of the

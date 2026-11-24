@@ -225,13 +225,25 @@ impl Family {
     pub fn normal_estimate(lo: f64, hi: f64, z: f64, name: &str) -> OpResult<Family> {
         finite(&[lo, hi], &format!("`{name}`"))?;
         check(lo < hi, || format!("`{name}` needs its lower end below its upper end"))?;
-        // For a subnormal z, from a tiny level, 1 / 2z overflows: halve the
-        // width, then divide.
+        // For a subnormal z, from a tiny level, 1 / 2z overflows: divide the
+        // width by z, then halve it, unless that overflows and halving first
+        // doesn't. Halving a subnormal width first could round it to 0.
         let factor = 1.0 / (2.0 * z);
         let sd = if factor.is_finite() {
             crate::stats::scaled_difference(hi, lo, factor)
         } else {
-            crate::stats::scaled_difference(hi, lo, 0.5) / z
+            let width = hi - lo;
+            let (width, halved) = if width.is_finite() {
+                (width, false)
+            } else {
+                (hi / 2.0 - lo / 2.0, true)
+            };
+            let spread = width / z;
+            match (halved, spread.is_finite()) {
+                (true, _) => spread,
+                (false, true) => spread / 2.0,
+                (false, false) => width / 2.0 / z,
+            }
         };
         Family::normal(crate::stats::midpoint(lo, hi), sd)
     }

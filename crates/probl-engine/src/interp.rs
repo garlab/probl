@@ -5708,6 +5708,11 @@ fn likelihood(d: &Value, v: &Value, sampling: bool) -> OpResult<Weighs> {
     if crate::multivariate::is_law(d) {
         return Err(crate::multivariate::unsupported("observing a value from this law"));
     }
+    // Datetime laws round to whole nanoseconds, so a datetime they can take
+    // has a probability, in both modes.
+    if let Some((seen, missing, other)) = crate::analytic_time::observed(d, v) {
+        return Ok(Weighs::Probability(seen, missing, other));
+    }
     let continuous = match d {
         Value::Continuous(f) => Some(vec![(**f, 1.0)]),
         Value::Dist(dist) if dist.outcomes.iter().any(|(x, _)| matches!(x, Value::Continuous(_))) => {

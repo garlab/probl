@@ -28,6 +28,14 @@ impl Kind {
             Self::Date(_) => "date",
         }
     }
+    /// Where the coordinates of a value of this kind start.
+    fn origin(self) -> i128 {
+        match self {
+            Self::DateTime(t) => t,
+            Self::Date(t) => t as i128,
+            Self::Duration(_) => 0,
+        }
+    }
     pub fn value(self, n: f64) -> OpResult<Value> {
         match self {
             Self::Duration(squared) => duration::from_number(Value::Float(n), squared),
@@ -258,13 +266,251 @@ pub fn mixture(outcomes: &[(Value, f64)]) -> Option<(Kind, Mixture)> {
     Some((k, Mixture { parts }))
 }
 pub fn quantile(outcomes: &[(Value, f64)], q: f64) -> Option<Value> {
+    if let Some(parts) = Parts::new(outcomes).filter(Parts::on_lattice) {
+        return parts.quantile(q).and_then(|t| parts.value(t)).ok();
+    }
     let (k, m) = mixture(outcomes)?;
     k.value(m.quantile(q)).ok()
 }
 pub fn median(outcomes: &[(Value, f64)]) -> Option<Value> {
+    if let Some(parts) = Parts::new(outcomes).filter(Parts::on_lattice) {
+        let (lo, hi) = parts.median_bounds().ok()?;
+        return parts.value((lo + hi).div_euclid(2)).ok();
+    }
     let (k, m) = mixture(outcomes)?;
     let (lo, hi) = m.median_bounds();
     k.value(crate::stats::midpoint(lo, hi)).ok()
+}
+
+/// A temporal law's parts, each in coordinates from its own origin: on one
+/// origin for all, a part months from it would sit at a float offset too
+/// coarse to tell adjacent nanoseconds apart. Datetimes are rounded to whole
+/// nanoseconds and dates are whole days, so their laws live on a lattice of
+/// whole units, where `first` finds quantiles exactly.
+struct Parts {
+    kind: Kind,
+    parts: Vec<(i128, Mixture, f64)>,
+}
+
+impl Parts {
+    fn new(outcomes: &[(Value, f64)]) -> Option<Parts> {
+        let kind = kind(&outcomes.first()?.0)?;
+        let mut budget = Budget::unlimited();
+        let parts = outcomes
+            .iter()
+            .map(|(v, w)| {
+                let k = self::kind(v)?;
+                if k.name() != kind.name() {
+                    return None;
+                }
+                let part = match coordinate(v, k.origin(), &mut budget).ok()? {
+                    Value::Analytic(a) => Part::Analytic((*a).clone()),
+                    v => Part::Point(v.as_f64()?),
+                };
+                Some((
+                    k.origin(),
+                    Mixture {
+                        parts: vec![(part, 1.0)],
+                    },
+                    *w,
+                ))
+            })
+            .collect::<Option<_>>()?;
+        Some(Parts { kind, parts })
+    }
+
+    /// Datetimes or dates from more than one origin, whose quantiles the
+    /// lattice keeps exact. Parts that share one, like the levels of one
+    /// estimate, keep the shared coordinates, and their earlier results.
+    fn on_lattice(&self) -> bool {
+        !matches!(self.kind, Kind::Duration(_)) && self.parts.windows(2).any(|w| w[0].0 != w[1].0)
+    }
+
+    fn total(&self) -> f64 {
+        crate::stats::sum(self.parts.iter().map(|(_, _, w)| *w))
+    }
+
+    /// The probability at or below the lattice point `at`.
+    fn cdf(&self, at: i128) -> f64 {
+        crate::stats::sum(self.parts.iter().map(|(o, m, w)| w * m.cdf((at - o) as f64))) / self.total()
+    }
+
+    /// The weight at the lattice point `at`.
+    fn mass(&self, at: i128) -> f64 {
+        crate::stats::sum(
+            self.parts
+                .iter()
+                .map(|(o, m, w)| w * (m.cdf((at - o) as f64) - m.cdf((at - 1 - o) as f64))),
+        )
+    }
+
+    fn tolerance(&self) -> f64 {
+        8.0 * f64::EPSILON * self.parts.len() as f64
+    }
+
+    fn limits(&self) -> (i128, i128) {
+        let (lo, hi) = (crate::dates::MIN as i128, crate::dates::MAX as i128);
+        match self.kind {
+            Kind::DateTime(_) => (
+                lo * crate::dates::NANOS_PER_DAY,
+                (hi + 1) * crate::dates::NANOS_PER_DAY - 1,
+            ),
+            _ => (lo, hi),
+        }
+    }
+
+    fn out_of_range(&self) -> OpError {
+        OpError::fault(
+            Fault::NumericOverflow,
+            format!("{} out of range (years 1..9999)", self.kind.name()),
+        )
+    }
+
+    fn value(&self, t: i128) -> OpResult<Value> {
+        match self.kind {
+            Kind::DateTime(_) => DateTime::from_total_nanos(t).map(Value::DateTime),
+            _ => i32::try_from(t)
+                .ok()
+                .filter(|d| crate::dates::valid(*d))
+                .map(Value::Date),
+        }
+        .ok_or_else(|| self.out_of_range())
+    }
+
+    /// The first lattice point whose CDF reaches `q`, or passes it when
+    /// `strict`, for 0 < q < 1. A mixture's quantile lies among its parts',
+    /// which bracket a search that checks the exact CDF.
+    fn first(&self, q: f64, strict: bool) -> OpResult<i128> {
+        let tolerance = self.tolerance();
+        let reached = |t: i128| {
+            let p = self.cdf(t);
+            if strict { p > q + tolerance } else { p >= q - tolerance }
+        };
+        let (min, max) = self.limits();
+        let (mut lo, mut hi) = (max, min);
+        for (o, m, w) in &self.parts {
+            if *w <= 0.0 {
+                continue;
+            }
+            let x = m.quantile(if strict { q.next_up() } else { q });
+            if !x.is_finite() {
+                return Err(self.out_of_range());
+            }
+            // A part's own float quantile is a few units out at most.
+            let margin = 2 + (x.abs() * 4.0 * f64::EPSILON).ceil() as i128;
+            lo = lo.min(o.saturating_add(x.floor() as i128).saturating_sub(margin));
+            hi = hi.max(o.saturating_add(x.ceil() as i128).saturating_add(margin));
+        }
+        let (mut lo, mut hi) = (lo.clamp(min, max), hi.clamp(min, max));
+        let mut step = 1i128;
+        while !reached(hi) {
+            if hi == max {
+                return Err(self.out_of_range());
+            }
+            hi = hi.saturating_add(step).min(max);
+            step = step.saturating_mul(2);
+        }
+        step = 1;
+        while reached(lo) {
+            if lo == min {
+                return Ok(min);
+            }
+            lo = lo.saturating_sub(step).max(min);
+            step = step.saturating_mul(2);
+        }
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if reached(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        Ok(hi)
+    }
+
+    /// The least outcome at `q` = 0 and the greatest at 1, as for one law.
+    fn quantile(&self, q: f64) -> OpResult<i128> {
+        if q > 0.0 && q < 1.0 {
+            return self.first(q, false);
+        }
+        let ends = self.parts.iter().filter(|(_, _, w)| *w > 0.0).map(|(o, m, _)| {
+            let x = m.quantile(if q <= 0.0 { 0.0 } else { 1.0 });
+            if x.is_finite() {
+                Ok(o + duration::round_nanos(x) as i128)
+            } else {
+                Err(self.out_of_range())
+            }
+        });
+        let ends = ends.collect::<OpResult<Vec<_>>>()?;
+        let end = if q <= 0.0 { ends.iter().min() } else { ends.iter().max() };
+        end.copied().ok_or_else(|| self.out_of_range())
+    }
+
+    /// The median's bounds: apart when the CDF is exactly 1/2 between
+    /// outcomes, as for one law.
+    fn median_bounds(&self) -> OpResult<(i128, i128)> {
+        let lo = self.first(0.5, false)?;
+        let hi = if (self.cdf(lo) - 0.5).abs() <= self.tolerance() {
+            self.first(0.5, true)?
+        } else {
+            lo
+        };
+        Ok((lo, hi))
+    }
+}
+
+/// A plain datetime or date on its lattice.
+fn lattice_point(v: &Value) -> Option<i128> {
+    match v {
+        Value::DateTime(t) => Some(t.total_nanos()),
+        Value::Date(d) => Some(*d as i128),
+        _ => None,
+    }
+}
+
+/// The outcomes, and the unresolved weight, of a distribution of datetime
+/// laws: a law, or a choice that includes laws, like `one_of` of two
+/// `uniform`s, whose laws' outcomes join the choice's, weighted.
+fn law_outcomes(v: &Value) -> Option<(Vec<(Value, f64)>, f64)> {
+    match v {
+        Value::Joint(d) => Some((d.outcomes.clone(), d.missing)),
+        Value::Dist(d) if d.outcomes.iter().any(|(x, _)| matches!(x, Value::Joint(_))) => {
+            let mut missing = d.missing;
+            let mut out = Vec::with_capacity(d.outcomes.len());
+            for (x, p) in &d.outcomes {
+                match x {
+                    Value::Joint(inner) => {
+                        missing += p * inner.missing;
+                        out.extend(inner.outcomes.iter().map(|(y, q)| (y.clone(), p * q)));
+                    }
+                    x => out.push((x.clone(), *p)),
+                }
+            }
+            Some((out, missing))
+        }
+        _ => None,
+    }
+}
+
+/// What observing the plain datetime or date `v` from a distribution of
+/// datetime laws weighs: rounded to whole nanoseconds or days, each outcome
+/// has a probability. The weight of `v`, the unresolved weight, and the
+/// weight of the other outcomes; `None` when `d` holds no such laws.
+pub(crate) fn observed(d: &Value, v: &Value) -> Option<(f64, f64, f64)> {
+    if analytic::contains(v) {
+        return None;
+    }
+    let (outcomes, missing) = law_outcomes(d)?;
+    let parts = Parts::new(&outcomes)?;
+    if matches!(parts.kind, Kind::Duration(_)) {
+        return None;
+    }
+    let seen = match (kind(v), lattice_point(v)) {
+        (Some(k), Some(at)) if k.name() == parts.kind.name() => parts.mass(at).max(0.0),
+        _ => 0.0,
+    };
+    Some((seen, missing, (parts.total() - seen).max(0.0)))
 }
 pub fn moments(outcomes: &[(Value, f64)]) -> Option<crate::time_stats::Moments> {
     let (k, m) = mixture(outcomes)?;
@@ -285,13 +531,14 @@ pub fn moments(outcomes: &[(Value, f64)]) -> Option<crate::time_stats::Moments> 
     })
 }
 
-/// Typed queries on a `simulate` distribution of analytic temporal values.
+/// Typed queries on a `simulate` distribution of analytic temporal values, or
+/// a choice that includes datetime laws.
 pub(crate) fn query(b: probl_sema::Builtin, args: &[Value]) -> Option<OpResult<Value>> {
     use probl_sema::Builtin as B;
-    let Value::Joint(d) = &args[0] else {
-        return None;
-    };
-    let (kind, m) = mixture(&d.outcomes)?;
+    let (outcomes, _) = law_outcomes(&args[0])?;
+    let (kind, m) = mixture(&outcomes)?;
+    let parts = Parts::new(&outcomes)?;
+    let lattice = parts.on_lattice();
     Some((|| {
         let value = match b {
             B::Sd | B::Variance if matches!(kind, Kind::Date(_)) => {
@@ -300,7 +547,16 @@ pub(crate) fn query(b: probl_sema::Builtin, args: &[Value]) -> Option<OpResult<V
             B::Mean => kind.value(m.mean())?,
             B::Sd => duration::from_number(Value::Float(m.sd()), kind == Kind::Duration(true))?,
             B::Variance if kind != Kind::Duration(true) => duration::from_number(Value::Float(m.variance()), true)?,
+            B::Quantile if lattice => parts.value(parts.quantile(ops::to_prob(&args[1])?)?)?,
             B::Quantile => kind.value(m.quantile(ops::to_prob(&args[1])?))?,
+            B::Median | B::MedianLow | B::MedianHigh if lattice => {
+                let (lo, hi) = parts.median_bounds()?;
+                parts.value(match b {
+                    B::MedianLow => lo,
+                    B::MedianHigh => hi,
+                    _ => (lo + hi).div_euclid(2),
+                })?
+            }
             B::Median | B::MedianLow | B::MedianHigh => {
                 let (lo, hi) = m.median_bounds();
                 kind.value(match b {
@@ -313,40 +569,20 @@ pub(crate) fn query(b: probl_sema::Builtin, args: &[Value]) -> Option<OpResult<V
                 if crate::analytic_time::kind(&args[1]).map(Kind::name) != Some(kind.name()) {
                     return Err(bad());
                 }
-                if b == B::Pmf && matches!(kind, Kind::Duration(_)) {
-                    return Err(analytic::unsupported("pmf of analytic durations"));
-                }
-                // Each outcome in its own coordinates, where the query time's
-                // offset is exact near it: on one origin for all, an outcome
-                // months away would sit at a float offset too coarse to tell
-                // adjacent nanoseconds apart.
-                let mut p = crate::stats::Sum::default();
-                for (v, w) in &d.outcomes {
-                    let own = match crate::analytic_time::kind(v) {
-                        Some(Kind::DateTime(t)) => t,
-                        Some(Kind::Date(t)) => t as i128,
-                        _ => 0,
-                    };
-                    let part = match coordinate(v, own, &mut Budget::unlimited())? {
-                        Value::Analytic(a) => Part::Analytic((*a).clone()),
-                        v => Part::Point(v.as_f64().ok_or_else(bad)?),
-                    };
-                    let one = Mixture {
-                        parts: vec![(part, 1.0)],
-                    };
-                    let at = coordinate(&args[1], own, &mut Budget::unlimited())?
-                        .as_f64()
-                        .ok_or_else(bad)?;
-                    p.add(
-                        w * if b == B::Cdf {
-                            one.cdf(at)
-                        } else {
-                            one.cdf(at) - one.cdf(at - 1.0)
-                        },
-                    );
-                }
-                let total = crate::stats::sum(d.outcomes.iter().map(|(_, w)| *w));
-                ops::computed_prob(p.value() / total, b.name())?
+                let p = match (lattice_point(&args[1]), b) {
+                    // Each part from its own origin, where the query's offset
+                    // is exact near it.
+                    (Some(at), B::Cdf) => parts.cdf(at),
+                    (Some(at), _) => parts.mass(at) / parts.total(),
+                    (None, B::Cdf) => {
+                        let at = coordinate(&args[1], 0, &mut Budget::unlimited())?
+                            .as_f64()
+                            .ok_or_else(bad)?;
+                        m.cdf(at)
+                    }
+                    (None, _) => return Err(analytic::unsupported("pmf of analytic durations")),
+                };
+                ops::computed_prob(p, b.name())?
             }
             B::Pdf => {
                 return Err(OpError::new(

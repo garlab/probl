@@ -12,7 +12,8 @@ All notable changes to the published crates are recorded here. The format follow
 
 - Looping over a continuous distribution no longer suggests looping over its `support`, which it doesn't have.
 - A datetime `uniform` whose endpoint comes from a distribution, such as `uniform(one_of([a, b]), c)`, is one distribution of datetimes, so `median`, `cdf` and `P` of it work instead of failing.
-- `cdf` and `pmf` of a distribution of datetimes whose outcomes are months apart, such as a `simulate` result, are exact to the nanosecond, as `P` is: each outcome is evaluated from its own origin.
+- Queries of datetime laws months apart, in a `simulate` result or a choice such as `one_of([uniform(a, b), uniform(c, d)])`, are exact to the nanosecond: each law is evaluated from its own origin. `cdf` and `pmf` agree with `P`, where a choice's `pmf` was 0% and its `cdf` an error, and quantiles and medians are found on whole nanoseconds, where they could be a few nanoseconds off or out of range.
+- Observing a datetime from a datetime law, such as `observe b from estimate90(a, b)`, weighs the probability of the rounded datetime, as `pmf` and drawing do, instead of ruling out every world.
 - `P`, `cdf`, `pmf` and `pdf` reject unresolved weight held by `simulate` results and datetime estimates, as they do for other distributions, instead of leaving it out.
 
 ## [0.6.2] - 2026-11-23

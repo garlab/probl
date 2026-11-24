@@ -779,7 +779,7 @@ pub fn call_raw(b: Builtin, args: &[Value], budget: &mut Budget) -> OpResult<Val
     if let Value::Counts(law) = v {
         return law_stat(b, law, args, budget);
     }
-    if matches!(b, B::P | B::Cdf | B::Pmf | B::Pdf) && unresolved(v) > 0.0 {
+    if matches!(b, B::P | B::Cdf | B::Pmf | B::Pdf) && unresolved(v) {
         return Err(OpError::new(format!("`{}` cannot return an exact scalar probability while the distribution has unresolved mass", b.name()))
                     .help("report a distribution comparison to retain probability bounds; scalar queries require a fully resolved distribution"));
     }
@@ -1467,21 +1467,19 @@ fn median(v: &Value, b: Builtin, budget: &mut Budget) -> OpResult<Value> {
     }
 }
 
-/// A distribution's unresolved weight, including that of the distributions
-/// owning their draws that it mixes, such as datetime estimates.
-fn unresolved(v: &Value) -> f64 {
+/// Whether a distribution has unresolved weight, including that of the
+/// distributions owning their draws that it mixes, such as datetime
+/// estimates. Tested, not multiplied: a tiny weight times a tiny unresolved
+/// share can round to 0.
+fn unresolved(v: &Value) -> bool {
     match v {
         Value::Dist(d) | Value::Joint(d) => {
-            d.missing
-                + d.outcomes
+            d.missing > 0.0
+                || d.outcomes
                     .iter()
-                    .map(|(x, p)| match x {
-                        Value::Joint(inner) => p * inner.missing,
-                        _ => 0.0,
-                    })
-                    .sum::<f64>()
+                    .any(|(x, p)| *p > 0.0 && matches!(x, Value::Joint(inner) if inner.missing > 0.0))
         }
-        _ => 0.0,
+        _ => false,
     }
 }
 
@@ -1497,8 +1495,14 @@ pub fn mix_datetime_laws(b: Builtin, v: Value, budget: &mut Budget) -> OpResult<
     ) {
         return Ok(v);
     }
+    // A zero-width `uniform` gives its one datetime, which joins the laws.
     match &v {
-        Value::Dist(d) if d.outcomes.iter().all(|(x, _)| matches!(x, Value::Joint(_))) => {
+        Value::Dist(d)
+            if d.outcomes.iter().any(|(x, _)| matches!(x, Value::Joint(_)))
+                && d.outcomes
+                    .iter()
+                    .all(|(x, _)| matches!(x, Value::Joint(_) | Value::DateTime(_) | Value::Date(_))) =>
+        {
             crate::joint::of(d.outcomes.clone(), d.missing, budget)
         }
         _ => Ok(v),
@@ -2619,4 +2623,28 @@ fn bag(v: &Value, budget: &mut Budget) -> OpResult<Value> {
         other => return Err(expected("a map of counts or a list", other, "bag")),
     }
     Ok(Value::bag(counts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A weight and an unresolved share too small to multiply still count.
+    #[test]
+    fn unresolved_weight_is_tested_not_multiplied() {
+        let partial = Dist::from_pairs(vec![(Value::Float(1.0), 0.9375)], 0.0625);
+        let tiny = f64::from_bits(1);
+        assert_eq!(tiny * partial.missing, 0.0);
+        let choice = Dist::from_pairs(
+            vec![
+                (Value::Joint(Arc::new(partial)), tiny),
+                (Value::Int(5.into()), 1.0 - tiny),
+            ],
+            0.0,
+        );
+        assert_eq!(choice.missing, 0.0);
+        assert!(unresolved(&Value::Dist(Arc::new(choice))));
+        let resolved = Dist::from_pairs(vec![(Value::Int(5.into()), 1.0)], 0.0);
+        assert!(!unresolved(&Value::Dist(Arc::new(resolved))));
+    }
 }
