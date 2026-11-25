@@ -330,9 +330,14 @@ impl Parts {
         crate::stats::sum(self.parts.iter().map(|(_, _, w)| *w))
     }
 
+    /// The weight at or below the lattice point `at`.
+    fn below(&self, at: i128) -> f64 {
+        crate::stats::sum(self.parts.iter().map(|(o, m, w)| w * m.cdf((at - o) as f64)))
+    }
+
     /// The probability at or below the lattice point `at`.
     fn cdf(&self, at: i128) -> f64 {
-        crate::stats::sum(self.parts.iter().map(|(o, m, w)| w * m.cdf((at - o) as f64))) / self.total()
+        self.below(at) / self.total()
     }
 
     fn limits(&self) -> (i128, i128) {
@@ -364,22 +369,18 @@ impl Parts {
         .ok_or_else(|| self.out_of_range())
     }
 
-    /// The first lattice point whose CDF reaches `q`, or passes it when
-    /// `strict`, for 0 < q < 1. A mixture's quantile lies among its parts',
-    /// which bracket a search that checks the CDF. The comparison is exact,
-    /// as for listed outcomes: a point below the level never answers.
-    fn first(&self, q: f64, strict: bool) -> OpResult<i128> {
-        let reached = |t: i128| {
-            let p = self.cdf(t);
-            if strict { p > q } else { p >= q }
-        };
+    /// The first lattice point whose weight at or below it satisfies
+    /// `reached`, which holds from some point on. The parts' quantiles at
+    /// `q` bracket a search that checks the weight there.
+    fn first(&self, q: f64, reached: impl Fn(f64) -> bool) -> OpResult<i128> {
+        let reached = |t: i128| reached(self.below(t));
         let (min, max) = self.limits();
         let (mut lo, mut hi) = (max, min);
         for (o, m, w) in &self.parts {
             if *w <= 0.0 {
                 continue;
             }
-            let x = m.quantile(if strict { q.next_up() } else { q });
+            let x = m.quantile(q);
             if !x.is_finite() {
                 return Err(self.out_of_range());
             }
@@ -419,7 +420,10 @@ impl Parts {
     /// The least outcome at `q` = 0 and the greatest at 1, as for one law.
     fn quantile(&self, q: f64) -> OpResult<i128> {
         if q > 0.0 && q < 1.0 {
-            return self.first(q, false);
+            // As for listed outcomes: the first whose weight reaches q of the
+            // total, compared exactly, so a point below the level never answers.
+            let target = q * self.total();
+            return self.first(q, |below| below >= target);
         }
         let ends = self.parts.iter().filter(|(_, _, w)| *w > 0.0).map(|(o, m, _)| {
             let x = m.quantile(if q <= 0.0 { 0.0 } else { 1.0 });
@@ -451,17 +455,23 @@ impl Parts {
         if !extra.is_finite() {
             return Err(self.out_of_range());
         }
+        // Ties go earlier. The fraction and the parts' means are rounded, so
+        // an exact half can land an ulp or two above it.
         let below = extra.floor();
-        let step = if extra - below > 0.5 { below + 1.0 } else { below };
+        let tie = 8.0 * f64::EPSILON * extra.abs().max(1.0);
+        let step = if extra - below > 0.5 + tie { below + 1.0 } else { below };
         Ok(whole.saturating_add(step as i128))
     }
 
-    /// The median's bounds: apart when the CDF is exactly 1/2 between
-    /// outcomes, as for one law.
+    /// The median's bounds, as for listed outcomes: apart when the weight up
+    /// to an outcome is half the total, to within its rounding, and the next
+    /// outcome the other end.
     fn median_bounds(&self) -> OpResult<(i128, i128)> {
-        let lo = self.first(0.5, false)?;
-        let hi = if self.cdf(lo) == 0.5 {
-            self.first(0.5, true)?
+        let total = self.total();
+        let half = |below: f64| crate::stats::half_split(below, total);
+        let lo = self.first(0.5, |below| half(below) || below > total / 2.0)?;
+        let hi = if half(self.below(lo)) {
+            self.first(0.5_f64.next_up(), |below| !half(below) && below > total / 2.0)?
         } else {
             lo
         };
@@ -505,8 +515,8 @@ fn law_outcomes(v: &Value) -> Option<(Vec<(Value, f64)>, f64)> {
 /// The weight at the plain value `v` of a distribution's outcomes: a datetime
 /// or date law's, from its own origin, as rounded to whole nanoseconds or days,
 /// and any other outcome's when it's equal to `v`, so a choice between a law
-/// and "cancelled" weighs both. `None` unless the outcomes include such a
-/// law and no other draw.
+/// and "cancelled" weighs both. A continuous branch has no weight at a single
+/// value. `None` unless the outcomes include such a law and no other draw.
 fn weight_at(outcomes: &[(Value, f64)], v: &Value) -> Option<f64> {
     if analytic::contains(v) {
         return None;
@@ -531,7 +541,8 @@ fn weight_at(outcomes: &[(Value, f64)], v: &Value) -> Option<f64> {
                     seen.add(w * mass(&one, at - k.origin()));
                 }
             }
-            x if analytic::contains(x) => return None,
+            Value::Continuous(_) | Value::MultivariateNormal(_) => {}
+            x if analytic::contains(x) || x.is_uncertain() => return None,
             x => {
                 if ops::equals(x, v) {
                     seen.add(*w);
@@ -544,7 +555,54 @@ fn weight_at(outcomes: &[(Value, f64)], v: &Value) -> Option<f64> {
 
 /// One part's probability at the lattice point `offset` from its origin.
 fn mass(m: &Mixture, offset: i128) -> f64 {
+    if let [(Part::Analytic(a), _)] = &m.parts[..]
+        && let Some(p) = rounded_law_mass(a, offset)
+    {
+        return p;
+    }
     m.cdf(offset as f64) - m.cdf((offset - 1) as f64)
+}
+
+/// The probability at `k` of a law that `uniform`, `estimate` and
+/// `normal_estimate` build: a uniform or normal draw rounded to whole
+/// nanoseconds, ties earlier, so the value is k when the draw is in
+/// (k − ½, k + ½]. Measured from the family itself, in exact integer
+/// coordinates, where the CDF can't resolve one nanosecond: within an ulp of
+/// 1 near the top of a broad uniform, and across a broad normal. `None` for
+/// any other shape.
+fn rounded_law_mass(a: &Analytic, k: i128) -> Option<f64> {
+    if a.weight.is_some() || a.form.is_some() || a.domain.0 != [(0.0, 1.0)] {
+        return None;
+    }
+    let [(_, f)] = &a.pieces[..] else {
+        return None;
+    };
+    let identity = |g: &analytic::Affine| g.scale == 1.0 && g.offset == 0.0;
+    if f.kernel != analytic::Kernel::Nanosecond
+        || !identity(&f.inner)
+        || f.quantum != 1.0
+        || f.outer.scale != 1.0
+        || f.outer.offset.fract() != 0.0
+    {
+        return None;
+    }
+    let n = k.checked_sub(f.outer.offset as i128)?;
+    match a.family {
+        crate::continuous::Family::Uniform { lo, hi } if lo.fract() == 0.0 && hi.fract() == 0.0 && hi > lo => {
+            // In halves, so the ends' half bins are exact.
+            let (lo2, hi2) = (2 * lo as i128, 2 * hi as i128);
+            let inside = (2 * n + 1).min(hi2) - (2 * n - 1).max(lo2);
+            Some(inside.max(0) as f64 / 2.0 / (hi - lo))
+        }
+        crate::continuous::Family::Normal { mean, sd } if sd > 1e3 && (2.0 * mean).fract() == 0.0 => {
+            // An estimate's centre is a whole or half unit: n − mean exactly.
+            let d = (2 * n - (2.0 * mean) as i128) as f64 / 2.0;
+            // The density barely changes across one bin: Simpson's rule.
+            let pdf = |x: f64| libm::exp(-0.5 * (x / sd) * (x / sd)) / (sd * (2.0 * std::f64::consts::PI).sqrt());
+            Some((pdf(d - 0.5) + 4.0 * pdf(d) + pdf(d + 0.5)) / 6.0)
+        }
+        _ => None,
+    }
 }
 
 /// What observing the plain value `v` from a distribution that includes
@@ -553,6 +611,11 @@ fn mass(m: &Mixture, offset: i128) -> f64 {
 /// weight of the other outcomes; `None` when `d` holds no such laws.
 pub(crate) fn observed(d: &Value, v: &Value) -> Option<(f64, f64, f64)> {
     let (outcomes, missing) = law_outcomes(d)?;
+    // A continuous branch has a density, not a probability, at `v`: leave the
+    // mixture to the rule that rejects mixing them.
+    if outcomes.iter().any(|(x, _)| x.is_uncertain()) {
+        return None;
+    }
     let seen = weight_at(&outcomes, v)?;
     let total = crate::stats::sum(outcomes.iter().map(|(_, w)| *w));
     Some((seen, missing, (total - seen).max(0.0)))

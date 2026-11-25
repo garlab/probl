@@ -67,10 +67,13 @@ impl Level {
     const TINY: f64 = 1e-100;
 
     /// A spread of `width / 2z`, for an interval `width` wide. At the
-    /// smallest levels, from `width / level`, which keeps its precision.
+    /// smallest levels, `width / (level·√(2π))`, with the level scaled by
+    /// 2^200 first: a subnormal level loses precision, and dividing by it
+    /// can overflow where the spread doesn't.
     fn spread(self, width: f64) -> f64 {
         if self.level < Self::TINY {
-            width / self.level / (2.0 * PI).sqrt()
+            let scale = libm::scalbn(1.0, 200);
+            width / (self.level * scale * (2.0 * PI).sqrt()) * scale
         } else {
             width / (2.0 * self.z)
         }

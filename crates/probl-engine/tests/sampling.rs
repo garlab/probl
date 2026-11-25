@@ -141,6 +141,12 @@ fn estimates_put_their_ends_at_the_level() {
             (2.0 / std::f64::consts::PI).sqrt(),
         );
     }
+    // A tiny level whose spread is large, but finite.
+    let wide = value("report sd(normal_estimate(0, 2.0, 1e-308))");
+    assert!(
+        (wide / (2.0 / (1e-308 * (2.0 * std::f64::consts::PI).sqrt())) - 1.0).abs() < 1e-12,
+        "{wide}"
+    );
     // The smallest level, whose z is a subnormal far from its exact value.
     close(
         value("report sd(normal_estimate(-5e-324, 5e-324, 5e-324))"),
@@ -300,6 +306,61 @@ let last = add_nanoseconds(b, 1)
     }
 }
 
+/// A broad law's single nanoseconds keep their probability: a uniform's two
+/// ends have half a bin each, at the bottom and the top alike, and the middle
+/// of a normal estimate months wide has its density.
+#[test]
+fn broad_datetime_laws_weigh_single_nanoseconds() {
+    let model = "let a = '2027-01-01T00:00:00'
+let z = '2027-08-01T00:00:00'
+let d = uniform(a, z)
+";
+    let width = 212.0 * 86_400e9;
+    let value = |q: &str| distribution(&format!("{model}report {q}"))[0].0.as_f64().unwrap();
+    let near = |x: f64, y: f64| assert!((x / y - 1.0).abs() < 1e-9, "{x} against {y}");
+    near(value("pmf(d, a)"), 0.5 / width);
+    near(value("pmf(d, z)"), 0.5 / width);
+    near(value("pmf(d, add_nanoseconds(a, 1000))"), 1.0 / width);
+    for end in ["a", "z"] {
+        let out = outcome(&format!("{model}observe {end} from d\nreport true"));
+        near(out.evidence.expect("observed").to_f64(), 0.5 / width);
+    }
+    let sd = width / (2.0 * 1.644853626951472);
+    near(
+        value("pmf(estimate90(a, z), '2027-04-17T00:00:00')"),
+        1.0 / (sd * (2.0 * std::f64::consts::PI).sqrt()),
+    );
+}
+
+/// Medians split as listed outcomes do: at exactly half the weight, to within
+/// the weights' rounding, between the outcome there and the next.
+#[test]
+fn datetime_medians_split_at_half_the_weight() {
+    let mut choices = vec!["j".to_string(); 9];
+    choices.extend((0..9).map(|i| format!("add_nanoseconds(b, {})", 3 * i)));
+    let src = format!(
+        "let a = '2027-01-01T00:00:00'
+let j = uniform(a, add_nanoseconds(a, 1))
+let b = '2027-08-01T00:00:00'
+let d = one_of([{}])
+",
+        choices.join(", ")
+    );
+    let shown = |q: &str| distribution(&format!("{src}report {q}"))[0].0.to_string();
+    assert_eq!(shown("median_low(d)"), "2027-01-01T00:00:00.000000001");
+    assert_eq!(shown("median_high(d)"), "2027-08-01T00:00:00");
+    assert_eq!(shown("median(d)"), "2027-04-17T00:00:00");
+}
+
+/// A mean exactly half way between nanoseconds goes to the earlier one.
+#[test]
+fn datetime_means_round_exact_halves_earlier() {
+    let src = "let t = '2027-01-01T00:00:00'
+let d = one_of([uniform(t, add_nanoseconds(t, 23)), t, add_nanoseconds(t, 1), add_nanoseconds(t, 2), add_nanoseconds(t, 3)])
+report mean(d)";
+    assert_eq!(distribution(src)[0].0.to_string(), "2027-01-01T00:00:00.000000003");
+}
+
 /// A choice between datetime laws is a distribution of datetimes: a draw
 /// gives one, and the choice has the declared type that says so.
 #[test]
@@ -329,6 +390,13 @@ let d = one_of([uniform(a, add_nanoseconds(a, 1)), \"cancelled\"])
     close(value("pmf(d, a)"), 0.25);
     close(value("pmf(d, a)"), value("P(d == a)"));
     close(value("pmf(d, \"cancelled\")"), 0.5);
+    // A continuous branch has a density there, which can't mix with them.
+    let e = error(
+        "let a = '2027-01-01T00:00:00'
+observe 0 from one_of([uniform(a, add_nanoseconds(a, 1)), normal(0, 1), 0])
+report true",
+    );
+    assert!(e.contains("can't mix a density"), "{e}");
     for (observed, evidence) in [("a", 0.25), ("\"cancelled\"", 0.5), ("add_nanoseconds(a, 2)", 0.0)] {
         let src = format!("{model}observe {observed} from d\nreport true");
         if evidence > 0.0 {
