@@ -361,6 +361,204 @@ report mean(d)";
     assert_eq!(distribution(src)[0].0.to_string(), "2027-01-01T00:00:00.000000003");
 }
 
+#[test]
+fn broad_uniform_uses_the_same_bins_for_queries_and_conditioning() {
+    let setup = "let a = '2027-01-01T00:00:00'
+let b = '2027-08-01T00:00:00.000000003'
+let d = uniform(a,b)
+let after = add_nanoseconds(b,1)
+";
+    let width = 212.0 * 86_400e9 + 3.0;
+    for query in ["pmf(d,b)", "P(d == b)", "P(b == d)"] {
+        let value = distribution(&format!("{setup}report {query}"))[0].0.as_f64().unwrap();
+        assert!((value * width - 0.5).abs() < 1e-12, "{query}: {value}");
+    }
+    for observe in ["observe b from d", "let t ~ d\nobserve t == b\nobserve t == b"] {
+        let out = outcome(&format!("{setup}{observe}\nreport true"));
+        assert!((out.evidence.unwrap().to_f64() * width - 0.5).abs() < 1e-12);
+    }
+    close(chance(&format!("{setup}let t ~ d\nobserve t >= b\nreport t == b")), 1.0);
+    close(
+        chance(&format!("{setup}report quantile(d,100%) == b and pmf(d,after) == 0")),
+        1.0,
+    );
+    assert!(error(&format!("{setup}observe after from d\nreport true")).contains("impossible"));
+    let contradictory = format!("{setup}let t ~ d\nlet e = t == b\nobserve not e\nobserve e\nreport true");
+    assert!(error(&contradictory).contains("impossible"));
+    let tail = format!("{setup}let f = simulate {{ let t ~ d; observe t >= add_nanoseconds(b,-1); t }}\n");
+    close(
+        chance(&format!(
+            "{tail}report mean(f) == add_nanoseconds(b,-1) and quantile(f,100%) == b"
+        )),
+        1.0,
+    );
+    // Restricting the latent must also update values drawn from it.
+    let text = distribution(&format!("{setup}let t ~ d\nobserve t == b\nreport t"));
+    assert_eq!(text[0].0.to_string(), "2027-08-01T00:00:00.000000003");
+}
+
+#[test]
+fn datetime_median_keeps_the_first_positive_atom_after_half() {
+    let model = "let a = '2027-01-01T00:00:00'
+let b = '2027-02-01T00:00:00'
+let c = '2027-08-01T00:00:00'
+let d = simulate {
+  if 50% { let t ~ uniform(a,add_nanoseconds(a,1)); t }
+  else { if 0.0000000000000004440892098500626 { b } else { c } }
+}
+report median_high(d) == b and median_low(d) == add_nanoseconds(a,1)";
+    close(chance(model), 1.0);
+}
+
+#[test]
+fn datetime_branch_medians_match_the_listed_outcomes() {
+    let dates = "let jan = '2027-01-01T00:00:00'
+let feb = '2027-02-01T00:00:00'
+let mar = '2027-03-01T00:00:00'
+let apr = '2027-04-01T00:00:00'";
+    for n in [9, 21, 41, 45] {
+        // 1/n + (1 - 1/n) * (n - 2)/(2n - 2) = 1/2 exactly.
+        let branch = |february, march| {
+            format!(
+                "simulate {{
+  if 1/{n} {{ jan }} else {{
+    if {}/{} {{ {february} }} else {{ if 50% {{ {march} }} else {{ apr }} }}
+  }}
+}}",
+                n - 2,
+                2 * (n - 1)
+            )
+        };
+        let points = branch("feb", "if 50% { mar } else { add_nanoseconds(mar,1) }");
+        for february in ["feb", "let t ~ uniform(jan,feb); t"] {
+            let law = branch(february, "let t ~ uniform(mar,add_nanoseconds(mar,1)); t");
+            let src = format!(
+                "{dates}
+let d = {law}
+let points = {points}
+let low = median_low(d)
+let high = median_high(d)
+let mid = median(d)
+report low == feb and high == mar and mid == '2027-02-15T00:00:00' \
+       and low == median_low(points) and high == median_high(points) and mid == median(points)"
+            );
+            close(chance(&src), 1.0);
+        }
+    }
+    // A tiny branch can straddle the split with one outcome on either side.
+    let tiny = format!(
+        "{dates}
+let next = jan.add_nanoseconds(1)
+let d = simulate {{
+  if 0.0000000000000004440892098500626 {{ let t ~ uniform(jan,next); t }}
+  else {{ if 50% {{ jan }} else {{ feb }} }}
+}}
+report median_low(d) == jan and median_high(d) == next"
+    );
+    close(chance(&tiny), 1.0);
+}
+
+#[test]
+fn symmetric_datetime_estimates_have_their_common_median() {
+    let src = "let c = '2027-07-22T00:00:00'
+let f = simulate { let i ~ one_of(0..399); let t ~ estimate90(c.add_days(i-202),c.add_days(i-197)); t }
+report median_low(f) == c and median(f) == c and median_high(f) == c and quantile(f,50%) == c";
+    close(chance(src), 1.0);
+    let half_tick = "let c = '2027-07-22T00:00:00'
+let next = c.add_nanoseconds(1)
+let d = one_of([estimate90(c.add_nanoseconds(-1),next),estimate90(c,next.add_nanoseconds(1))])
+report median_low(d) == c and median_high(d) == next and median(d) == c and quantile(d,50%) == c";
+    close(chance(half_tick), 1.0);
+    let disjoint = "let a = '2027-01-01T00:00:00'
+let b = '2027-08-01T00:00:00'
+let d = one_of([estimate90(a,a.add_nanoseconds(1)),estimate90(b,b.add_nanoseconds(1))])
+let lo = median_low(d)
+let hi = median_high(d)
+report lo < a.add_days(1) and hi > b.add_days(-1) and pmf(d,lo) > 0 and pmf(d,hi) > 0";
+    close(chance(disjoint), 1.0);
+}
+
+#[test]
+fn elapsed_time_quantiles_retain_the_conditioned_clock_ticks() {
+    let setup = "let a = '2027-01-01T00:00:00'
+let b = '2027-08-01T00:00:00'
+let before = b.add_nanoseconds(-1)";
+    let model = "let t ~ uniform(a,b)
+observe t >= before";
+    let d = format!("{setup}\nlet d = simulate {{ {model}; t-a }}");
+    close(
+        chance(&format!(
+            "{d}
+report quantile(d,0%) == before-a and quantile(d,5%) == before-a and median(d) == before-a \
+       and median_low(d) == before-a and median_high(d) == before-a \
+       and quantile(d,95%) == b-a and quantile(d,100%) == b-a"
+        )),
+        1.0,
+    );
+    let shown = output(&format!("{setup}\n{model}\nreport t-a"));
+    assert!(
+        shown.contains("5% 18,316,799,999,999,999ns") && shown.contains("95% 18,316,800,000,000,000ns"),
+        "{shown}"
+    );
+    let split = "let a = '2027-01-01T00:00:00'
+let d = simulate { let t ~ uniform(a,a.add_nanoseconds(1)); t-a }
+report median(d) == nanoseconds(0.5) and mean(d) == nanoseconds(0.5) and quantile(d,50%) == '0ns'";
+    close(chance(split), 1.0);
+}
+
+#[test]
+fn repeated_datetime_choices_reach_the_exact_quantile() {
+    let mut choices = vec!["u".to_string(); 10];
+    choices.extend((0..10).map(|i| format!("add_nanoseconds(b,{i})")));
+    let model = format!(
+        "let a = '2027-01-01T00:00:00'
+let b = '2027-08-01T00:00:00'
+let u = uniform(a,add_nanoseconds(a,1))
+let d = one_of([{}])
+report quantile(d,50%) == add_nanoseconds(a,1) and quantile(d,0.5000000000000001) == b",
+        choices.join(",")
+    );
+    close(chance(&model), 1.0);
+}
+
+#[test]
+fn multi_day_mean_rounds_three_quarters_of_a_nanosecond_up() {
+    close(
+        chance(
+            "let a = '2027-01-01T00:00:00'
+let d = one_of([uniform(a, add_nanoseconds(a,1382400000000003)), add_nanoseconds(a,2)])
+report mean(d) == add_nanoseconds(a,345600000000002)",
+        ),
+        1.0,
+    );
+}
+
+#[test]
+fn rounded_normal_bin_probabilities_are_symmetric_in_the_tails() {
+    let model = "let a = '2027-01-01T00:00:00'
+let d = estimate90(a,add_nanoseconds(a,329))
+";
+    let expected = 7.38710871664977e-25;
+    for offset in [-836, 1165] {
+        let t = format!("add_nanoseconds(a,{offset})");
+        for query in [format!("pmf(d,{t})"), format!("P(d == {t})")] {
+            let p = distribution(&format!("{model}report {query}"))[0].0.as_f64().unwrap();
+            assert!((p / expected - 1.0).abs() < 1e-10, "{query}: {p}");
+        }
+        let out = outcome(&format!("{model}let t ~ d\nobserve t == {t}\nreport t == {t}"));
+        assert!((out.evidence.unwrap().to_f64() / expected - 1.0).abs() < 1e-10);
+        close(out.reports[0].chance().unwrap(), 1.0);
+    }
+    let tail = format!("{model}let f = simulate {{ let t ~ d; observe t >= add_nanoseconds(a,1165); t }}\n");
+    // Conditional quantile and mean from summing the positive-tail bins.
+    close(
+        chance(&format!(
+            "{tail}report quantile(f,0%) == add_nanoseconds(a,1165) and median(f) == add_nanoseconds(a,1171) and mean(f) == add_nanoseconds(a,1174)"
+        )),
+        1.0,
+    );
+}
+
 /// A choice between datetime laws is a distribution of datetimes: a draw
 /// gives one, and the choice has the declared type that says so.
 #[test]

@@ -422,6 +422,9 @@ version = "0.6.2"
 dependencies = [
  "csv",
  "libm",
+ "num-bigint",
+ "num-rational",
+ "num-traits",
  "probl-number",
  "probl-sema",
  "probl-syntax",

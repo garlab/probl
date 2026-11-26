@@ -1,5 +1,6 @@
 //! Time dimensions on analytic outcomes. Datetimes use an exact epoch and a
 //! rounded relative offset, so calendar magnitude never consumes clock precision.
+pub(crate) mod clock;
 use crate::{
     analytic::{self, Analytic},
     continuous::{Mixture, Part},
@@ -10,7 +11,11 @@ use crate::{
     ops,
     value::Value,
 };
+use clock::Clock;
+use num_rational::BigRational;
+use num_traits::{ToPrimitive, Zero};
 use probl_syntax::ast::BinOp;
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -120,6 +125,37 @@ pub(crate) fn binary(op: BinOp, a: &Value, b: &Value, budget: &mut Budget) -> Op
     use BinOp::*;
     use Kind::*;
     let (ka, kb) = (kind(a), kind(b));
+    if compare(op) {
+        let operands = match (a, b) {
+            (Value::Analytic(x), Value::DateTime(at)) => Some((x, at, op)),
+            (Value::DateTime(at), Value::Analytic(x)) => {
+                let reversed = match op {
+                    Lt => Gt,
+                    Le => Ge,
+                    Gt => Lt,
+                    Ge => Le,
+                    _ => op,
+                };
+                Some((x, at, reversed))
+            }
+            _ => None,
+        };
+        if let Some((x, at, op)) = operands
+            && let Some(Kind::DateTime(origin)) = x.time
+            && let Some((clock, shift)) = rounded_clock(x)
+        {
+            let yes = clock.region(op, at.total_nanos() - origin - shift);
+            if budget.certify_tails && clock.sd.is_some() {
+                for side in [&yes, &yes.complement()] {
+                    let feasible = x.domain.intersect(side);
+                    if !feasible.0.is_empty() && feasible.mass() == 0.0 {
+                        return Err(analytic::comparison_precision());
+                    }
+                }
+            }
+            return Ok(analytic::Event::single(x.latent(), yes).value(budget.certify_tails));
+        }
+    }
     if matches!(ka, Some(Date(_))) || matches!(kb, Some(Date(_))) {
         return date_binary(op, a, b, budget);
     }
@@ -216,8 +252,16 @@ fn datetime(v: Value, origin: i128, budget: &mut Budget) -> OpResult<Value> {
         // underflow to zero in the underlying CDF.
         let low = crate::dates::MIN as i128 * crate::dates::NANOS_PER_DAY;
         let high = (crate::dates::MAX as i128 + 1) * crate::dates::NANOS_PER_DAY;
-        let outside = a.cdf(low.saturating_sub(origin).saturating_sub(1) as f64)
-            + (1.0 - a.cdf(high.saturating_sub(origin).saturating_sub(1) as f64));
+        let outside = match rounded_clock(a) {
+            Some((c, shift)) => {
+                a.share(&c.region(BinOp::Lt, low.saturating_sub(origin).saturating_sub(shift)))
+                    + a.share(&c.region(BinOp::Ge, high.saturating_sub(origin).saturating_sub(shift)))
+            }
+            None => {
+                a.cdf(low.saturating_sub(origin).saturating_sub(1) as f64)
+                    + (1.0 - a.cdf(high.saturating_sub(origin).saturating_sub(1) as f64))
+            }
+        };
         if !outside.is_finite() || outside > 0.0 {
             return Err(OpError::new(
                 "datetime arithmetic has outcomes outside the supported calendar (years 1..9999)",
@@ -266,16 +310,16 @@ pub fn mixture(outcomes: &[(Value, f64)]) -> Option<(Kind, Mixture)> {
     Some((k, Mixture { parts }))
 }
 pub fn quantile(outcomes: &[(Value, f64)], q: f64) -> Option<Value> {
-    if let Some(parts) = Parts::new(outcomes).filter(Parts::on_lattice) {
+    if let Some(parts) = Parts::new(outcomes).filter(Parts::order_on_lattice) {
         return parts.quantile(q).and_then(|t| parts.value(t)).ok();
     }
     let (k, m) = mixture(outcomes)?;
     k.value(m.quantile(q)).ok()
 }
 pub fn median(outcomes: &[(Value, f64)]) -> Option<Value> {
-    if let Some(parts) = Parts::new(outcomes).filter(Parts::on_lattice) {
+    if let Some(parts) = Parts::new(outcomes).filter(Parts::order_on_lattice) {
         let (lo, hi) = parts.median_bounds().ok()?;
-        return parts.value((lo + hi).div_euclid(2)).ok();
+        return parts.midpoint(lo, hi).ok();
     }
     let (k, m) = mixture(outcomes)?;
     let (lo, hi) = m.median_bounds();
@@ -290,6 +334,7 @@ pub fn median(outcomes: &[(Value, f64)]) -> Option<Value> {
 struct Parts {
     kind: Kind,
     parts: Vec<(i128, Mixture, f64)>,
+    duration_bounds: Option<(i128, i128)>,
 }
 
 impl Parts {
@@ -303,27 +348,69 @@ impl Parts {
                 if k.name() != kind.name() {
                     return None;
                 }
-                let part = match coordinate(v, k.origin(), &mut budget).ok()? {
-                    Value::Analytic(a) => Part::Analytic((*a).clone()),
-                    v => Part::Point(v.as_f64()?),
+                let (origin, part) = match coordinate(v, k.origin(), &mut budget).ok()? {
+                    Value::Analytic(a) => (k.origin(), Part::Analytic((*a).clone())),
+                    Value::Int(n)
+                        if matches!(k, Kind::Duration(false))
+                            && let Some(tick) = n.to_i128() =>
+                    {
+                        (tick, Part::Point(0.0))
+                    }
+                    v => (k.origin(), Part::Point(v.as_f64()?)),
                 };
                 Some((
-                    k.origin(),
+                    origin,
                     Mixture {
                         parts: vec![(part, 1.0)],
                     },
                     *w,
                 ))
             })
-            .collect::<Option<_>>()?;
-        Some(Parts { kind, parts })
+            .collect::<Option<Vec<_>>>()?;
+        // An elapsed time derived from a rounded clock still has integer
+        // outcomes. Use that clock's support; other durations can be fractional.
+        let duration_bounds = if kind == Kind::Duration(false) {
+            parts
+                .iter()
+                .try_fold((i128::MAX, i128::MIN), |(min, max), (o, m, _)| {
+                    let (lo, hi) = match m.parts.as_slice() {
+                        [(Part::Point(0.0), _)] => (*o, *o),
+                        _ => {
+                            let (a, c, shift) = native(m)?;
+                            let (lo, hi) = match &a.domain.1 {
+                                Some(domain) => domain.search_bounds()?,
+                                None if a.domain.is_full() && c.sd.is_none() => (0, c.width),
+                                _ => return None,
+                            };
+                            (shift.checked_add(lo)?, shift.checked_add(hi)?)
+                        }
+                    };
+                    Some((min.min(lo), max.max(hi)))
+                })
+                .filter(|(lo, hi)| hi.checked_sub(*lo).is_some())
+        } else {
+            None
+        };
+        Some(Parts {
+            kind,
+            parts,
+            duration_bounds,
+        })
     }
 
-    /// Datetimes or dates from more than one origin, whose quantiles the
-    /// lattice keeps exact. Parts that share one, like the levels of one
-    /// estimate, keep the shared coordinates, and their earlier results.
+    /// Use integer coordinates for separate origins, exact uniform endpoints
+    /// and restrictions whose boundaries need more precision than a float.
     fn on_lattice(&self) -> bool {
-        !matches!(self.kind, Kind::Duration(_)) && self.parts.windows(2).any(|w| w[0].0 != w[1].0)
+        !matches!(self.kind, Kind::Duration(_))
+            && (self.parts.windows(2).any(|w| w[0].0 != w[1].0)
+                || self
+                    .parts
+                    .iter()
+                    .any(|(_, m, _)| native(m).is_some_and(|(a, c, _)| c.sd.is_none() || a.domain.1.is_some())))
+    }
+
+    fn order_on_lattice(&self) -> bool {
+        self.on_lattice() || self.duration_bounds.is_some()
     }
 
     fn total(&self) -> f64 {
@@ -332,7 +419,7 @@ impl Parts {
 
     /// The weight at or below the lattice point `at`.
     fn below(&self, at: i128) -> f64 {
-        crate::stats::sum(self.parts.iter().map(|(o, m, w)| w * m.cdf((at - o) as f64)))
+        crate::stats::sum(self.parts.iter().map(|(o, m, w)| w * part_cdf(m, at - o)))
     }
 
     /// The probability at or below the lattice point `at`.
@@ -341,6 +428,9 @@ impl Parts {
     }
 
     fn limits(&self) -> (i128, i128) {
+        if let Some(bounds) = self.duration_bounds {
+            return bounds;
+        }
         let (lo, hi) = (crate::dates::MIN as i128, crate::dates::MAX as i128);
         match self.kind {
             Kind::DateTime(_) => (
@@ -352,6 +442,9 @@ impl Parts {
     }
 
     fn out_of_range(&self) -> OpError {
+        if matches!(self.kind, Kind::Duration(_)) {
+            return OpError::fault(Fault::NumericOverflow, "duration has no finite endpoint");
+        }
         OpError::fault(
             Fault::NumericOverflow,
             format!("{} out of range (years 1..9999)", self.kind.name()),
@@ -360,6 +453,7 @@ impl Parts {
 
     fn value(&self, t: i128) -> OpResult<Value> {
         match self.kind {
+            Kind::Duration(squared) => return duration::from_number(Value::Int(t.into()), squared),
             Kind::DateTime(_) => DateTime::from_total_nanos(t).map(Value::DateTime),
             _ => i32::try_from(t)
                 .ok()
@@ -369,15 +463,25 @@ impl Parts {
         .ok_or_else(|| self.out_of_range())
     }
 
+    fn midpoint(&self, lo: i128, hi: i128) -> OpResult<Value> {
+        crate::builtins::midpoint(&self.value(lo)?, &self.value(hi)?, &mut Budget::unlimited())
+    }
+
     /// The first lattice point whose weight at or below it satisfies
     /// `reached`, which holds from some point on. The parts' quantiles at
     /// `q` bracket a search that checks the weight there.
-    fn first(&self, q: f64, reached: impl Fn(f64) -> bool) -> OpResult<i128> {
-        let reached = |t: i128| reached(self.below(t));
+    fn first(&self, q: f64, reached: impl Fn(i128) -> bool) -> OpResult<i128> {
         let (min, max) = self.limits();
         let (mut lo, mut hi) = (max, min);
         for (o, m, w) in &self.parts {
             if *w <= 0.0 {
+                continue;
+            }
+            if let Some((a, _, shift)) = native(m)
+                && let Some((first, last)) = a.domain.1.as_ref().and_then(|d| d.search_bounds())
+            {
+                lo = lo.min(o + shift + first);
+                hi = hi.max(o + shift + last);
                 continue;
             }
             let x = m.quantile(q);
@@ -419,13 +523,44 @@ impl Parts {
 
     /// The least outcome at `q` = 0 and the greatest at 1, as for one law.
     fn quantile(&self, q: f64) -> OpResult<i128> {
+        if q == 0.5
+            && let Some((lo, _)) = self.symmetric_normal_medians()
+        {
+            return Ok(lo);
+        }
+        if let [(origin, m, _)] = &self.parts[..]
+            && let Some((a, clock, shift)) = native(m)
+            && clock.sd.is_none()
+            && a.domain.is_full()
+        {
+            let offset = BigRational::from_float(q).expect("finite quantile")
+                * BigRational::from_integer(clock.width.into())
+                - BigRational::new(1.into(), 2.into());
+            return Ok(origin
+                + shift
+                + offset
+                    .ceil()
+                    .to_integer()
+                    .to_i128()
+                    .ok_or_else(|| self.out_of_range())?);
+        }
         if q > 0.0 && q < 1.0 {
             // As for listed outcomes: the first whose weight reaches q of the
             // total, compared exactly, so a point below the level never answers.
-            let target = q * self.total();
-            return self.first(q, |below| below >= target);
+            return self.first(q, |at| self.compare_cdf(at, q) != Ordering::Less);
         }
         let ends = self.parts.iter().filter(|(_, _, w)| *w > 0.0).map(|(o, m, _)| {
+            if let Some((a, clock, shift)) = native(m) {
+                let upper = q >= 1.0;
+                let end = match &a.domain.1 {
+                    Some(d) => d.endpoint(upper),
+                    None if a.domain.is_full() && clock.sd.is_none() => Some(if upper { clock.width } else { 0 }),
+                    _ => None,
+                };
+                if let Some(end) = end {
+                    return Ok(o + shift + end);
+                }
+            }
             let x = m.quantile(if q <= 0.0 { 0.0 } else { 1.0 });
             if x.is_finite() {
                 Ok(o + duration::round_nanos(x) as i128)
@@ -438,43 +573,195 @@ impl Parts {
         end.copied().ok_or_else(|| self.out_of_range())
     }
 
-    /// The mean, rounded to a lattice point, ties earlier: the parts'
-    /// origins add up exactly, and their means in their own coordinates,
-    /// which are small for narrow parts, add to the fraction.
-    fn mean(&self) -> OpResult<i128> {
-        let mut origins = probl_number::moments::IntegerMoments::default();
-        let mut rest = crate::stats::Sum::default();
+    /// Compare in weight space, as for listed atoms. Resolve ambiguous cuts
+    /// inside uniform components using their exact half-bin boundaries.
+    fn compare_cdf(&self, at: i128, q: f64) -> Ordering {
+        let target = q * self.total();
+        let below = self.below(at);
+        if !below.is_finite() || (below - target).abs() > 4.0 * f64::EPSILON * target {
+            return below.total_cmp(&target);
+        }
+        let mut sum = BigRational::zero();
+        let mut total = BigRational::zero();
+        let mut has_fraction = false;
         for (o, m, w) in &self.parts {
-            if !origins.push(*o, *w) {
-                return Err(self.out_of_range());
+            let weight = BigRational::from_float(*w).expect("finite outcome weight");
+            total += &weight;
+            if let Some((a, c, shift)) = native(m)
+                && c.sd.is_none()
+                && a.domain.is_full()
+            {
+                let k = at - o - shift;
+                if (0..c.width).contains(&k) {
+                    has_fraction = true;
+                    sum += weight * BigRational::new((2 * k + 1).into(), (2 * c.width).into());
+                    continue;
+                }
             }
-            rest.add(w * m.mean());
+            let p = BigRational::from_float(part_cdf(m, at - o)).expect("finite component CDF");
+            sum += weight * p;
         }
-        let (whole, fraction) = origins.split_mean().ok_or_else(|| self.out_of_range())?;
-        let extra = fraction + rest.value() / self.total();
-        if !extra.is_finite() {
-            return Err(self.out_of_range());
+        if has_fraction {
+            sum.cmp(&(total * BigRational::from_float(q).expect("finite quantile")))
+        } else {
+            below.total_cmp(&target)
         }
-        // Ties go earlier. The fraction and the parts' means are rounded, so
-        // an exact half can land an ulp or two above it.
-        let below = extra.floor();
-        let tie = 8.0 * f64::EPSILON * extra.abs().max(1.0);
-        let step = if extra - below > 0.5 + tie { below + 1.0 } else { below };
-        Ok(whole.saturating_add(step as i128))
     }
 
-    /// The median's bounds, as for listed outcomes: apart when the weight up
-    /// to an outcome is half the total, to within its rounding, and the next
-    /// outcome the other end.
-    fn median_bounds(&self) -> OpResult<(i128, i128)> {
-        let total = self.total();
-        let half = |below: f64| crate::stats::half_split(below, total);
-        let lo = self.first(0.5, |below| half(below) || below > total / 2.0)?;
-        let hi = if half(self.below(lo)) {
-            self.first(0.5_f64.next_up(), |below| !half(below) && below > total / 2.0)?
-        } else {
+    /// Native clocks are symmetric about their exact half-tick centre.
+    /// Keep the component means and weights exact through the final rounding.
+    fn mean(&self) -> OpResult<i128> {
+        let mut sum = BigRational::zero();
+        let mut total = BigRational::zero();
+        for (o, m, w) in &self.parts {
+            let offset = if let Some((a, c, shift)) = native(m)
+                && a.domain.is_full()
+            {
+                BigRational::new((c.width + 2 * shift).into(), 2.into())
+            } else if let Some((a, _, shift)) = native(m)
+                && let Some((mean, _)) = a.domain.1.as_ref().and_then(|d| d.moments())
+            {
+                mean + BigRational::from_integer(shift.into())
+            } else {
+                BigRational::from_float(m.mean()).ok_or_else(|| self.out_of_range())?
+            };
+            let w = BigRational::from_float(*w).ok_or_else(|| self.out_of_range())?;
+            sum += &w * (BigRational::from_integer((*o).into()) + offset);
+            total += w;
+        }
+        if total.is_zero() {
+            return Err(self.out_of_range());
+        }
+        // ceil(mean - 1/2) chooses the earlier tick at an exact tie.
+        (sum / total - BigRational::new(1.into(), 2.into()))
+            .ceil()
+            .to_integer()
+            .to_i128()
+            .ok_or_else(|| self.out_of_range())
+    }
+
+    /// A mixture of full normals with matching weights and spreads at
+    /// reflected centres is symmetric before rounding. Its median lies in
+    /// the bin containing that centre, or in both bins if it is on a cut.
+    fn symmetric_normal_medians(&self) -> Option<(i128, i128)> {
+        let mut components = Vec::with_capacity(self.parts.len());
+        let (mut left, mut right) = (i128::MAX, i128::MIN);
+        for (o, m, w) in &self.parts {
+            let (a, c, shift) = native(m)?;
+            let sd = c.sd?;
+            if !a.domain.is_full() {
+                return None;
+            }
+            let centre = 2 * (o + shift) + c.width;
+            left = left.min(centre);
+            right = right.max(centre);
+            components.push((sd.to_bits(), w.to_bits(), centre));
+        }
+        // Centres above are in half-ticks, so their sum is four times
+        // the midpoint. This also handles half-tick and pre-epoch centres.
+        let centre4 = left + right;
+        components.sort_unstable();
+        for group in components.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+            if !group.iter().zip(group.iter().rev()).all(|(a, b)| a.2 + b.2 == centre4) {
+                return None;
+            }
+        }
+        let lo = (centre4 + 1).div_euclid(4);
+        let hi = (centre4 + 2).div_euclid(4);
+        let supported = |at| self.parts.iter().any(|(o, m, w)| *w > 0.0 && mass(m, at - o) > 0.0);
+        // In a gap between numerically disjoint normals, find the last
+        // represented tick before the centre and the first one after it.
+        let low = if supported(lo) {
             lo
+        } else {
+            self.first(0.5, |at| at >= lo || !self.has_mass_after(at, lo)).ok()?
         };
+        let high = if low == hi || supported(hi) {
+            hi
+        } else {
+            self.first(0.5, |at| at > low && self.has_mass_after(low, at)).ok()?
+        };
+        Some((low, high))
+    }
+
+    /// Within rounding distance of half, distinguish error in the branch
+    /// weights from genuine probability in the last bins of a broad branch.
+    fn median_tail_order(&self, at: i128, total: f64) -> Option<Ordering> {
+        let mut branches = crate::stats::Sum::default();
+        let mut tails = crate::stats::Sum::default();
+        for (o, m, w) in &self.parts {
+            let t = at - o;
+            let p = part_cdf(m, t);
+            if p >= 0.5 {
+                branches.add(*w);
+                let upper = match native(m) {
+                    Some((a, c, shift)) => a.share(&c.region(BinOp::Gt, t - shift)),
+                    None => 1.0 - p,
+                };
+                tails.add(-w * upper);
+            } else {
+                tails.add(w * p);
+            }
+        }
+        crate::stats::half_split(branches.value(), total).then(|| tails.value().total_cmp(&0.0))
+    }
+
+    /// Whether any component has positive mass in (lo, hi], even when its
+    /// weighted contribution is too small to change the summed CDF.
+    fn has_mass_after(&self, lo: i128, hi: i128) -> bool {
+        self.parts.iter().filter(|(_, _, w)| *w > 0.0).any(|(o, m, _)| {
+            if let Some((a, c, shift)) = native(m) {
+                let interval = c
+                    .region(BinOp::Gt, lo - o - shift)
+                    .intersect(&c.region(BinOp::Le, hi - o - shift));
+                a.share(&interval) > 0.0
+            } else {
+                m.cdf((hi - o) as f64) > m.cdf((lo - o) as f64)
+            }
+        })
+    }
+
+    fn median_bounds(&self) -> OpResult<(i128, i128)> {
+        if let Some(bounds) = self.symmetric_normal_medians() {
+            return Ok(bounds);
+        }
+        let total = self.total();
+        let half = |below| crate::stats::half_split(below, total);
+        let mut lo = self.first(0.5, |t| {
+            let below = self.below(t);
+            below > total / 2.0 || half(below)
+        })?;
+        if !half(self.below(lo)) {
+            return Ok((lo, lo));
+        }
+
+        // Across a dense clock, several adjacent *positive* bins may fit in
+        // the rounding tolerance. Locate the actual crossing inside that run.
+        let bin = crate::stats::sum(self.parts.iter().map(|(o, m, w)| w * mass(m, lo - o)));
+        let next = crate::stats::sum(
+            self.parts
+                .iter()
+                .filter(|(_, _, w)| !half(total / 2.0 + w))
+                .map(|(o, m, w)| w * mass(m, lo.saturating_add(1) - o)),
+        );
+        if next > 0.0 && half(total / 2.0 + bin) && half(total / 2.0 + next) {
+            let compare = |t| {
+                let below = self.below(t);
+                if half(below) {
+                    self.median_tail_order(t, total)
+                        .unwrap_or_else(|| self.compare_cdf(t, 0.5))
+                } else {
+                    below.total_cmp(&(total / 2.0))
+                }
+            };
+            lo = self.first(0.5, |t| compare(t) != Ordering::Less)?;
+            if compare(lo) != Ordering::Equal {
+                return Ok((lo, lo));
+            }
+        }
+        // At a split, the upper median is the very next positive outcome,
+        // however little its weight changes the cumulative probability.
+        let hi = self.first(0.5, |t| t > lo && self.has_mass_after(lo, t))?;
         Ok((lo, hi))
     }
 }
@@ -553,6 +840,76 @@ fn weight_at(outcomes: &[(Value, f64)], v: &Value) -> Option<f64> {
     law.then(|| seen.value().max(0.0))
 }
 
+/// A rounded, untranslated latent, optionally shifted by a whole number of ticks.
+fn rounding_shift(a: &Analytic) -> Option<i128> {
+    let [(_, f)] = &a.pieces[..] else { return None };
+    if a.weight.is_some()
+        || a.form.is_some()
+        || f.kernel != analytic::Kernel::Nanosecond
+        || f.inner != analytic::Affine::IDENTITY
+        || f.outer.scale != 1.0
+        || f.outer.offset.fract() != 0.0
+        || f.quantum != 1.0
+    {
+        return None;
+    }
+    Some(f.outer.offset as i128)
+}
+
+fn rounded_clock(a: &Analytic) -> Option<(Clock, i128)> {
+    let width = a.clock_width?;
+    let shift = rounding_shift(a)?;
+    let sd = match a.family {
+        crate::continuous::Family::Uniform { .. } => None,
+        crate::continuous::Family::Normal { sd, .. } => Some(sd),
+        _ => return None,
+    };
+    Some((Clock { width, sd }, shift))
+}
+
+fn native(m: &Mixture) -> Option<(&Analytic, Clock, i128)> {
+    let [(Part::Analytic(a), _)] = &m.parts[..] else {
+        return None;
+    };
+    let (c, shift) = rounded_clock(a)?;
+    Some((a, c, shift))
+}
+
+fn part_cdf(m: &Mixture, t: i128) -> f64 {
+    match native(m) {
+        Some((a, c, shift)) if a.domain.is_full() => c.cdf(t - shift),
+        Some((a, c, shift)) => a.share(&c.region(BinOp::Le, t - shift)),
+        None => m.cdf(t as f64),
+    }
+}
+
+pub(crate) fn clock_moments(a: &Analytic) -> Option<(f64, f64)> {
+    let (c, shift) = rounded_clock(a)?;
+    if a.domain.is_full() {
+        if c.sd.is_some() {
+            return None;
+        }
+        let n = c.width as f64;
+        return Some((n / 2.0 + shift as f64, (n * n + 2.0) / 12.0));
+    }
+    let (mean, var) = a.domain.1.as_ref()?.moments()?;
+    Some(((mean + BigRational::from_integer(shift.into())).to_f64()?, var))
+}
+
+pub(crate) fn datetime_at_tick(a: &Analytic, tick: i128) -> Option<OpResult<Value>> {
+    let Kind::DateTime(origin) = a.time? else { return None };
+    let (_, shift) = rounded_clock(a)?;
+    Some(
+        DateTime::from_total_nanos(origin + tick + shift)
+            .map(Value::DateTime)
+            .ok_or_else(|| OpError::fault(Fault::NumericOverflow, "datetime out of range (years 1..9999)")),
+    )
+}
+
+pub(crate) fn fixed_datetime(a: &Analytic) -> Option<OpResult<Value>> {
+    datetime_at_tick(a, a.domain.1.as_ref()?.singleton()?)
+}
+
 /// One part's probability at the lattice point `offset` from its origin.
 fn mass(m: &Mixture, offset: i128) -> f64 {
     if let [(Part::Analytic(a), _)] = &m.parts[..]
@@ -563,43 +920,31 @@ fn mass(m: &Mixture, offset: i128) -> f64 {
     m.cdf(offset as f64) - m.cdf((offset - 1) as f64)
 }
 
-/// The probability at `k` of a law that `uniform`, `estimate` and
-/// `normal_estimate` build: a uniform or normal draw rounded to whole
-/// nanoseconds, ties earlier, so the value is k when the draw is in
-/// (k − ½, k + ½]. Measured from the family itself, in exact integer
-/// coordinates, where the CDF can't resolve one nanosecond: within an ulp of
-/// 1 near the top of a broad uniform, and across a broad normal. `None` for
-/// any other shape.
+/// Probability of the rounded bin (k−½,k+½], including when the
+/// constructor obtained its uniform or normal family from clock arithmetic.
 fn rounded_law_mass(a: &Analytic, k: i128) -> Option<f64> {
-    if a.weight.is_some() || a.form.is_some() || a.domain.0 != [(0.0, 1.0)] {
+    if let Some((clock, shift)) = rounded_clock(a) {
+        return Some(if a.domain.is_full() {
+            clock.bin_mass(k - shift)
+        } else {
+            a.share(&clock.region(BinOp::Eq, k - shift))
+        });
+    }
+    if !a.domain.is_full() {
         return None;
     }
-    let [(_, f)] = &a.pieces[..] else {
-        return None;
-    };
-    let identity = |g: &analytic::Affine| g.scale == 1.0 && g.offset == 0.0;
-    if f.kernel != analytic::Kernel::Nanosecond
-        || !identity(&f.inner)
-        || f.quantum != 1.0
-        || f.outer.scale != 1.0
-        || f.outer.offset.fract() != 0.0
-    {
-        return None;
-    }
-    let n = k.checked_sub(f.outer.offset as i128)?;
+    let offset = k.checked_sub(rounding_shift(a)?)?;
+    use crate::continuous::Family;
     match a.family {
-        crate::continuous::Family::Uniform { lo, hi } if lo.fract() == 0.0 && hi.fract() == 0.0 && hi > lo => {
-            // In halves, so the ends' half bins are exact.
-            let (lo2, hi2) = (2 * lo as i128, 2 * hi as i128);
-            let inside = (2 * n + 1).min(hi2) - (2 * n - 1).max(lo2);
-            Some(inside.max(0) as f64 / 2.0 / (hi - lo))
+        Family::Uniform { lo, hi } if lo.fract() == 0.0 && hi.fract() == 0.0 => {
+            let start = lo as i128;
+            let width = (hi as i128).checked_sub(start)?;
+            (width > 0).then(|| Clock { width, sd: None }.bin_mass(offset.saturating_sub(start)))
         }
-        crate::continuous::Family::Normal { mean, sd } if sd > 1e3 && (2.0 * mean).fract() == 0.0 => {
-            // An estimate's centre is a whole or half unit: n − mean exactly.
-            let d = (2 * n - (2.0 * mean) as i128) as f64 / 2.0;
-            // The density barely changes across one bin: Simpson's rule.
-            let pdf = |x: f64| libm::exp(-0.5 * (x / sd) * (x / sd)) / (sd * (2.0 * std::f64::consts::PI).sqrt());
-            Some((pdf(d - 0.5) + 4.0 * pdf(d) + pdf(d + 0.5)) / 6.0)
+        Family::Normal { mean, sd } if (2.0 * mean).fract() == 0.0 => {
+            let centre = mean.floor();
+            let width = if centre == mean { 0 } else { 1 };
+            Some(Clock { width, sd: Some(sd) }.bin_mass(offset.saturating_sub(centre as i128)))
         }
         _ => None,
     }
@@ -667,15 +1012,15 @@ pub(crate) fn query(b: probl_sema::Builtin, args: &[Value]) -> Option<OpResult<V
             B::Mean => kind.value(m.mean())?,
             B::Sd => duration::from_number(Value::Float(m.sd()), kind == Kind::Duration(true))?,
             B::Variance if kind != Kind::Duration(true) => duration::from_number(Value::Float(m.variance()), true)?,
-            B::Quantile if lattice => parts.value(parts.quantile(ops::to_prob(&args[1])?)?)?,
+            B::Quantile if parts.order_on_lattice() => parts.value(parts.quantile(ops::to_prob(&args[1])?)?)?,
             B::Quantile => kind.value(m.quantile(ops::to_prob(&args[1])?))?,
-            B::Median | B::MedianLow | B::MedianHigh if lattice => {
+            B::Median | B::MedianLow | B::MedianHigh if parts.order_on_lattice() => {
                 let (lo, hi) = parts.median_bounds()?;
-                parts.value(match b {
-                    B::MedianLow => lo,
-                    B::MedianHigh => hi,
-                    _ => (lo + hi).div_euclid(2),
-                })?
+                match b {
+                    B::MedianLow => parts.value(lo)?,
+                    B::MedianHigh => parts.value(hi)?,
+                    _ => parts.midpoint(lo, hi)?,
+                }
             }
             B::Median | B::MedianLow | B::MedianHigh => {
                 let (lo, hi) = m.median_bounds();
@@ -846,10 +1191,8 @@ pub(crate) fn distribution(
         None => Family::uniform(0.0, width as f64)?,
         Some(z) => Family::normal_estimate(0.0, width as f64, z, "a datetime estimate")?,
     };
-    let v = datetime(
-        Value::Analytic(Arc::new(Analytic::new(0, family))),
-        lo.total_nanos(),
-        budget,
-    )?;
+    let mut draw = Analytic::new(0, family);
+    draw.clock_width = Some(width);
+    let v = datetime(Value::Analytic(Arc::new(draw)), lo.total_nanos(), budget)?;
     crate::joint::of(vec![(v, 1.0)], 0.0, budget)
 }

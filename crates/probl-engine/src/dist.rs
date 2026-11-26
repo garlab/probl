@@ -229,12 +229,15 @@ impl Dist {
     pub fn from_pairs(mut pairs: Vec<(Value, f64)>, missing: f64) -> Dist {
         pairs.retain(|(_, w)| *w > 0.0);
         pairs.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut outcomes: Vec<(Value, f64)> = Vec::with_capacity(pairs.len());
-        for (v, w) in pairs {
-            match outcomes.last_mut() {
-                Some((last, total)) if *last == v => *total += w,
-                _ => outcomes.push((v, w)),
+        let mut outcomes = Vec::with_capacity(pairs.len());
+        let mut pairs = pairs.into_iter().peekable();
+        while let Some((value, weight)) = pairs.next() {
+            let mut total = crate::stats::Sum::default();
+            total.add(weight);
+            while let Some((_, w)) = pairs.next_if(|(v, _)| *v == value) {
+                total.add(w);
             }
+            outcomes.push((value, total.value()));
         }
         Dist::normalized(outcomes, missing)
     }

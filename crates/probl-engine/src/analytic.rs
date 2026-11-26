@@ -172,6 +172,7 @@ impl Linear {
                 )],
                 int: false,
                 time: None,
+                clock_width: None,
                 form: None,
                 weight: None,
             }
@@ -185,6 +186,7 @@ impl Linear {
                     pieces: vec![(1.0, Fun::affine(map))],
                     int: false,
                     time: None,
+                    clock_width: None,
                     form: Some(axis),
                     weight: None,
                 }
@@ -199,23 +201,45 @@ fn moved(c: f64, from: &Family, to: &Family) -> f64 {
     to.cdf(from.quantile(c)).clamp(0.0, 1.0)
 }
 
-/// Sorted, disjoint CDF intervals. Endpoints have zero probability.
+/// Sorted, disjoint intervals on a latent. Ordinary operations use binary64
+/// CDF coordinates. For rounded clock predicates retain the original integer
+/// cuts as well, since their CDF projections can coincide.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Domain(pub Vec<(f64, f64)>);
+pub struct Domain(
+    pub Vec<(f64, f64)>,
+    pub(crate) Option<Box<crate::analytic_time::clock::ClockDomain>>,
+);
 impl Domain {
+    pub fn plain(ranks: Vec<(f64, f64)>) -> Self {
+        Self(ranks, None)
+    }
     pub fn full() -> Self {
-        Self(vec![(0.0, 1.0)])
+        Self::plain(vec![(0.0, 1.0)])
     }
     pub fn mass(&self) -> f64 {
-        self.0.iter().map(|(a, b)| b - a).sum()
+        self.1
+            .as_ref()
+            .map_or_else(|| self.0.iter().map(|(a, b)| b - a).sum(), |d| d.mass())
     }
     pub fn is_full(&self) -> bool {
-        self.0[..] == [(0.0, 1.0)]
+        self.1.as_ref().map_or_else(|| self.0[..] == [(0.0, 1.0)], |d| d.full())
     }
     pub fn union(&self, other: &Self) -> Self {
         self.complement().intersect(&other.complement()).complement()
     }
     pub fn intersect(&self, other: &Self) -> Self {
+        if self.is_full() || other.0.is_empty() {
+            return other.clone();
+        }
+        if other.is_full() || self.0.is_empty() {
+            return self.clone();
+        }
+        if let Some(clock) = &self.1 {
+            return clock.intersect(other);
+        }
+        if let Some(clock) = &other.1 {
+            return clock.intersect(self);
+        }
         let (mut i, mut j) = (0, 0);
         let mut out = Vec::new();
         while i < self.0.len() && j < other.0.len() {
@@ -230,9 +254,12 @@ impl Domain {
                 j += 1;
             }
         }
-        Self(out)
+        Self::plain(out)
     }
     pub fn complement(&self) -> Self {
+        if let Some(clock) = &self.1 {
+            return clock.complement();
+        }
         let mut out = Vec::new();
         let mut lo = 0.0;
         for &(a, b) in &self.0 {
@@ -244,13 +271,23 @@ impl Domain {
         if lo < 1.0 {
             out.push((lo, 1.0));
         }
-        Self(out)
+        Self::plain(out)
     }
     fn below(p: f64) -> Self {
-        if p > 0.0 { Self(vec![(0.0, p)]) } else { Self(vec![]) }
+        if p > 0.0 {
+            Self::plain(vec![(0.0, p)])
+        } else {
+            Self::plain(vec![])
+        }
     }
-    fn key(&self) -> Vec<(u64, u64)> {
-        self.0.iter().map(|(a, b)| (float_key(*a), float_key(*b))).collect()
+    fn key(&self) -> impl Ord + std::hash::Hash + use<> {
+        (
+            self.0
+                .iter()
+                .map(|(a, b)| (float_key(*a), float_key(*b)))
+                .collect::<Vec<_>>(),
+            self.1.as_ref().map(|d| d.key()),
+        )
     }
     /// The same values of a latent, in `to`'s coordinates instead of
     /// `from`'s.
@@ -259,7 +296,7 @@ impl Domain {
         for &(a, b) in &self.0 {
             push(&mut out, moved(a, from, to), moved(b, from, to));
         }
-        Self(out)
+        Self::plain(out)
     }
     /// The domain as a tiling of the CDF coordinates: whether each part is
     /// in it.
@@ -386,7 +423,7 @@ impl Transport {
                 push(&mut out, self.coordinate(b), self.coordinate(a));
             }
         }
-        Domain(out)
+        Domain::plain(out)
     }
     /// A piece's function of the old axis, as one of the new.
     fn fun(&self, f: Fun) -> Fun {
@@ -805,7 +842,7 @@ fn below_checked(family: &Family, pieces: &[(f64, Fun)], t: f64, strict: bool, c
         push(&mut out, lo, hi);
         start = end;
     }
-    Ok(Domain(out))
+    Ok(Domain::plain(out))
 }
 
 /// Splits each piece whose kernel turns, or has a pole, where it does, so
@@ -840,6 +877,8 @@ pub struct Analytic {
     pub int: bool,
     /// Time dimension, with an exact epoch for datetime offsets.
     pub time: Option<crate::analytic_time::Kind>,
+    /// Original endpoint difference of a datetime constructor, in nanoseconds.
+    pub(crate) clock_width: Option<i128>,
     /// For a function of several normal latents, its axis: a linear form
     /// of them, whose distribution is `family`. `id` is then 0.
     pub form: Option<Arc<Linear>>,
@@ -855,6 +894,7 @@ impl Analytic {
             pieces: vec![(1.0, Fun::IDENTITY)],
             int: false,
             time: None,
+            clock_width: None,
             form: None,
             weight: None,
         }
@@ -946,6 +986,7 @@ impl Analytic {
             pieces: t.pieces(&self.pieces),
             int: self.int,
             time: self.time,
+            clock_width: None,
             form,
             weight: None,
         }
@@ -976,6 +1017,7 @@ impl Analytic {
             pieces,
             int: self.int,
             time: self.time,
+            clock_width: None,
             form: self.form.clone(),
             weight: self.weight.clone(),
         }
@@ -989,6 +1031,7 @@ impl Analytic {
             pieces,
             int: false,
             time: None,
+            clock_width: self.clock_width,
             form: self.form.clone(),
             weight: self.weight.clone(),
         }
@@ -1023,6 +1066,7 @@ impl Analytic {
                 .collect::<Vec<_>>(),
             self.int,
             self.time,
+            self.clock_width,
             self.form.as_ref().map(|f| f.key()),
             self.weight.as_ref().map(|w| w.key()),
         )
@@ -1034,6 +1078,9 @@ impl Analytic {
         }
     }
     pub fn value(mut self) -> OpResult<Value> {
+        if let Some(value) = crate::analytic_time::fixed_datetime(&self) {
+            return value;
+        }
         if !self.pieces.iter().all(|(_, f)| f.is_finite()) {
             return Err(unsupported("non-finite affine coefficients"));
         }
@@ -1068,7 +1115,7 @@ impl Analytic {
                 for (lo, hi) in parts {
                     push(&mut region, lo, hi);
                 }
-                let region = Domain(region);
+                let region = Domain::plain(region);
                 let share = self.measure(&region) / mass;
                 (self.scalar(c).expect("validated analytic atom"), region, share)
             })
@@ -1300,7 +1347,7 @@ impl Analytic {
                 let (a, b) = f.ends(family, lo, hi);
                 return if (q <= 0.0) == up { a } else { b };
             }
-            let u = l.inverse(&Domain(vec![(lo, hi)]), if up { q } else { 1.0 - q });
+            let u = l.inverse(&Domain::plain(vec![(lo, hi)]), if up { q } else { 1.0 - q });
             f.at(family.quantile(u.clamp(lo, hi)))
         };
         let each = || segments.iter().map(|&(lo, hi, f)| within(lo, hi, f));
@@ -1323,7 +1370,7 @@ impl Analytic {
     fn weighted_moments(&self, l: &Likelihood) -> Option<(f64, f64)> {
         let key = (
             self.pieces.iter().map(|(end, f)| (float_key(*end), f.key())).collect(),
-            self.domain.key(),
+            self.domain.clone(),
         );
         l.moments(key, || self.integrate_moments(l))
     }
@@ -1334,7 +1381,7 @@ impl Analytic {
             let mut sum = 0.0;
             for &(lo, hi, f) in &segments {
                 sum += match f.as_constant() {
-                    Some(c) => g(c) * l.mass(&Domain(vec![(lo, hi)])),
+                    Some(c) => g(c) * l.mass(&Domain::plain(vec![(lo, hi)])),
                     None => l.integral(|u| g(f.at(self.family.quantile(u))), lo, hi)?,
                 };
             }
@@ -1370,6 +1417,9 @@ impl Analytic {
     /// The mean and variance, from formulas: `None` where a piece's function
     /// has none for the draw's family.
     pub fn moments(&self) -> Option<(f64, f64)> {
+        if let Some(m) = crate::analytic_time::clock_moments(self) {
+            return Some(m);
+        }
         if let Some(l) = &self.weight {
             return self.weighted_moments(l);
         }
@@ -1761,13 +1811,12 @@ impl Event {
             weight
         }
     }
-    /// As a value: a fact when its probability rounds to zero or one.
-    /// Unless `certify` (in a model test), where a rounded probability isn't
-    /// a constant predicate: it stays an event while it has any mass, so
-    /// that complementing it can recover a tiny tail.
+    /// A clock predicate keeps its bin boundaries even when its probability
+    /// rounds to one. Negating or conditioning it can recover the small side.
+    /// Model tests also retain such events for other families.
     pub fn value(self, certify: bool) -> Value {
         let p = self.probability();
-        if !certify && (p == 0.0 || p == 1.0) {
+        if (p == 0.0 || p == 1.0) && !certify && self.draws.iter().all(|d| d.clock_width.is_none()) {
             return Value::Bool(p == 1.0);
         }
         let has_mass = |boxes: &[Vec<Domain>]| {
@@ -1894,7 +1943,10 @@ impl Event {
     /// Of one axis, its boxes as one.
     fn simplified(mut self) -> Event {
         if self.draws.len() == 1 && self.boxes.len() != 1 {
-            let union = self.boxes.iter().fold(Domain(Vec::new()), |all, b| all.union(&b[0]));
+            let union = self
+                .boxes
+                .iter()
+                .fold(Domain::plain(Vec::new()), |all, b| all.union(&b[0]));
             self.boxes = vec![vec![union]];
         }
         self
@@ -1976,7 +2028,7 @@ pub fn outside(
     hi: Option<(f64, bool)>,
 ) -> OpResult<Domain> {
     let pieces = split_turns(&x.family, pieces.to_vec());
-    let mut out = Domain(Vec::new());
+    let mut out = Domain::plain(Vec::new());
     if let Some((t, included)) = lo {
         out = out.union(&below(&x.family, &pieces, t, included)?);
     }
@@ -2512,7 +2564,7 @@ fn quantized_moments(family: &Family, f: Fun, lo: f64, hi: f64) -> Option<(f64, 
     Some((mean, variance))
 }
 
-fn comparison_precision() -> OpError {
+pub(crate) fn comparison_precision() -> OpError {
     OpError::unsupported("this comparison has a nonzero tail too small for the analytic CDF to represent").help(
         "enumeration cannot certify this predicate; use sampling for an approximate report, not an exhaustive test",
     )
@@ -3252,7 +3304,7 @@ mod tests {
         let Value::Event(e) = binary(BinOp::Lt, &y, &Value::Float(0.5), &mut budget()).unwrap() else {
             panic!("expected an event");
         };
-        assert_eq!(e.boxes, vec![vec![Domain(vec![(0.25, 0.75)])]]);
+        assert_eq!(e.boxes, vec![vec![Domain::plain(vec![(0.25, 0.75)])]]);
         assert_eq!(e.draws[0].affine(), Some(Affine::IDENTITY));
         // An atom equals its value with its probability.
         let m = extreme(&[Value::Analytic(Arc::new(x)), Value::Float(0.0)], true, &mut budget()).unwrap();
@@ -3266,7 +3318,7 @@ mod tests {
     fn pieces_outside_the_domain_go() {
         // Once x > 0, |x| is x.
         let mut x = uniform(-1.0, 1.0);
-        x.domain = Domain(vec![(0.5, 1.0)]);
+        x.domain = Domain::plain(vec![(0.5, 1.0)]);
         let y = analytic(abs(&x, &mut budget()).unwrap());
         assert_eq!(y.pieces, vec![(1.0, Fun::IDENTITY)]);
         // And |x| - x is 0.

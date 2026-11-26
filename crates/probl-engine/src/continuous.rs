@@ -651,7 +651,7 @@ impl fmt::Display for Family {
 
 // ── Special functions ────────────────────────────────────────────────────
 
-fn std_normal_pdf(z: f64) -> f64 {
+pub(crate) fn std_normal_pdf(z: f64) -> f64 {
     crate::math::exp(-z * z / 2.0) / libm::sqrt(2.0 * PI)
 }
 
@@ -1120,7 +1120,7 @@ impl Mixture {
                     let total = a.measure(&a.domain);
                     for (lo, hi, f) in a.segments() {
                         let (x, y) = f.ends(&a.family, lo, hi);
-                        let share = a.measure(&crate::analytic::Domain(vec![(lo, hi)])) / total;
+                        let share = a.measure(&crate::analytic::Domain::plain(vec![(lo, hi)])) / total;
                         intervals.push((x.min(y), x.max(y), weight * share));
                     }
                 }

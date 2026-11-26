@@ -210,18 +210,53 @@ pub fn sample(d: &Dist, rng: &mut Rng, budget: &mut Budget) -> OpResult<Value> {
     }
     let mut latents: BTreeMap<u64, Drawn> = BTreeMap::new();
     gather(v, &mut latents);
-    let at: BTreeMap<u64, (f64, f64)> = latents
+    let at = latents
         .into_iter()
-        .map(|(id, (family, domain, weight))| {
-            let c = within(&domain, weight.as_deref(), rng);
-            (id, (c, family.quantile(c)))
+        .map(|(id, (family, domain, weight, width))| {
+            let sampled = if weight.is_none()
+                && let Some(d) = &domain.1
+            {
+                d.sample(rng)
+            } else if let Some(width) = width
+                && width >= 1 << 52
+                && domain.is_full()
+                && matches!(family, Family::Uniform { .. })
+            {
+                crate::analytic_time::clock::Clock { width, sd: None }
+                    .full_domain()
+                    .sample(rng)
+            } else {
+                None
+            };
+            let draw = if let Some((rank, value, tick)) = sampled {
+                Sample {
+                    rank,
+                    value,
+                    tick: Some(tick),
+                }
+            } else {
+                let rank = within(&domain, weight.as_deref(), rng);
+                Sample {
+                    rank,
+                    value: family.quantile(rank),
+                    tick: None,
+                }
+            };
+            (id, draw)
         })
         .collect();
     concrete(v, &at)
 }
 
 /// A latent's distribution, where it can be, and its likelihood.
-type Drawn = (Family, Domain, Option<Arc<crate::likelihood::Likelihood>>);
+type Drawn = (Family, Domain, Option<Arc<crate::likelihood::Likelihood>>, Option<i128>);
+
+#[derive(Clone, Copy)]
+struct Sample {
+    rank: f64,
+    value: f64,
+    tick: Option<i128>,
+}
 
 /// Each latent of a value, with its distribution, where it can be and its
 /// likelihood.
@@ -229,13 +264,13 @@ fn gather(v: &Value, latents: &mut BTreeMap<u64, Drawn>) {
     let mut add = |a: &analytic::Analytic| match &a.form {
         Some(f) => {
             for t in &f.terms {
-                latents.entry(t.id).or_insert((t.family, Domain::full(), None));
+                latents.entry(t.id).or_insert((t.family, Domain::full(), None, None));
             }
         }
         None => {
             let entry = latents
                 .entry(a.id)
-                .or_insert((a.family, a.domain.clone(), a.weight.clone()));
+                .or_insert((a.family, a.domain.clone(), a.weight.clone(), a.clock_width));
             entry.1 = entry.1.intersect(&a.domain);
         }
     };
@@ -271,30 +306,41 @@ fn within(domain: &Domain, weight: Option<&crate::likelihood::Likelihood>, rng: 
 }
 
 /// An axis's coordinate and value, given its latents' as `at` has them.
-fn axis(a: &analytic::Analytic, at: &BTreeMap<u64, (f64, f64)>) -> (f64, f64) {
+fn axis(a: &analytic::Analytic, at: &BTreeMap<u64, Sample>) -> Sample {
     match &a.form {
         Some(f) => {
-            let t = f.constant + f.terms.iter().map(|t| t.coef * at[&t.id].1).sum::<f64>();
-            (a.family.cdf(t), t)
+            let t = f.constant + f.terms.iter().map(|t| t.coef * at[&t.id].value).sum::<f64>();
+            Sample {
+                rank: a.family.cdf(t),
+                value: t,
+                tick: None,
+            }
         }
         None => at[&a.id],
     }
 }
 
 /// `v` with each outcome of a draw at the values its latents have in `at`.
-fn concrete(v: &Value, at: &BTreeMap<u64, (f64, f64)>) -> OpResult<Value> {
+fn concrete(v: &Value, at: &BTreeMap<u64, Sample>) -> OpResult<Value> {
     if !analytic::contains(v) {
         return Ok(v.clone());
     }
     let child = |x: &Value| concrete(x, at);
     Ok(match v {
         Value::Analytic(a) => {
-            let (c, t) = axis(a, at);
-            a.at(c, t)?
+            let sample = axis(a, at);
+            if let Some(value) = sample.tick.and_then(|t| crate::analytic_time::datetime_at_tick(a, t)) {
+                value?
+            } else {
+                a.at(sample.rank, sample.value)?
+            }
         }
         Value::Event(e) => {
-            let coordinates: Vec<f64> = e.draws.iter().map(|d| axis(d, at).0).collect();
-            let inside = |d: &Domain, c: f64| d.0.iter().any(|&(a, b)| a <= c && c <= b);
+            let coordinates: Vec<_> = e.draws.iter().map(|d| axis(d, at)).collect();
+            let inside = |d: &Domain, s: Sample| match (&d.1, s.tick) {
+                (Some(clock), Some(tick)) => clock.contains_tick(tick),
+                _ => d.0.iter().any(|&(a, b)| a <= s.rank && s.rank <= b),
+            };
             Value::Bool(
                 e.boxes
                     .iter()

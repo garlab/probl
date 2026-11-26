@@ -194,7 +194,7 @@ pub struct Likelihood {
 type Moments = Option<(f64, f64)>;
 
 /// An outcome's pieces and domain, which its moments are of.
-pub type MomentKey = (Vec<(u64, crate::analytic::FunKey)>, Vec<(u64, u64)>);
+pub type MomentKey = (Vec<(u64, crate::analytic::FunKey)>, Domain);
 
 impl Clone for Likelihood {
     fn clone(&self) -> Likelihood {
