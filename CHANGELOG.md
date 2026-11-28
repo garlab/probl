@@ -4,6 +4,8 @@ All notable changes to the published crates are recorded here. The format follow
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-28
+
 ### Changed
 
 - An estimate is written `estimate90(lo, hi)`, not `lo to hi`, which read like the range `lo..hi`. It's the same distribution: a lognormal for positive numbers, or a normal timing estimate for dates and datetimes, 90% sure to be between its ends. `estimate(lo, hi, level)` states another level, as a central interval: `estimate(5, 10, 80%)` has its 10% and 90% points at 5 and 10. `normal_range(lo, hi)` is now `normal_estimate90(lo, hi)`, with `normal_estimate(lo, hi, level)` beside it. For this release, `a to b` and `normal_range` are compile errors that say what to write instead ([estimates](docs/design/estimates.md)).
@@ -215,7 +217,8 @@ The first release.
 
 The [language overview](docs/language-overview.md) and the [reference semantics](docs/semantics.md) describe the language, and [status and limits](README.md#status-and-limits) lists what isn't implemented yet.
 
-[Unreleased]: https://github.com/garlab/probl/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/garlab/probl/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/garlab/probl/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/garlab/probl/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/garlab/probl/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/garlab/probl/compare/v0.5.0...v0.6.0
