@@ -50,12 +50,13 @@ In the [as built](design/error-handling.md#as-built) list:
 ### Types and values
 
 1. **Overdue: end the constructor transition.** Since 0.4.0, `set`, `list` or `bag` with one collection as its only written argument is an error, meant to last one release. Let it build a collection of one element, and print a set of one collection without the spread ([building collections](design/annotations-and-unions.md#building-collections)).
-2. Optional or null values. There's no design yet.
-3. Set intersection and difference ([open questions](design/annotations-and-unions.md#open-questions)).
-4. Spreading into a user function's arguments.
-5. Type families such as `number` and `collection[T]`, and record shapes such as `{x: int, ..}` ([families of types](design/annotations-and-unions.md#later-families-of-types)).
-6. Unions in data schemas.
-7. Times of day, and instants that keep their timezone ([deferred literals](design/literals.md#deferred-literals)).
+2. **After 0.7.0: end the estimate transition.** 0.7.0 still parses `a to b` so that it can say to write `estimate90(a, b)`. In the next release, drop `to` from the parser, from the grammar in a grammar release, and from the playground's highlighter ([transition](design/estimates.md#transition)).
+3. Optional or null values. There's no design yet.
+4. Set intersection and difference ([open questions](design/annotations-and-unions.md#open-questions)).
+5. Spreading into a user function's arguments.
+6. Type families such as `number` and `collection[T]`, and record shapes such as `{x: int, ..}` ([families of types](design/annotations-and-unions.md#later-families-of-types)).
+7. Unions in data schemas.
+8. Times of day, and instants that keep their timezone ([deferred literals](design/literals.md#deferred-literals)).
 
 ## 4. Inference guided by models
 
